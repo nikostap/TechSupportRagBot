@@ -63,6 +63,8 @@ public class SupportBotService
         var isEnglish = language.Equals("English", StringComparison.OrdinalIgnoreCase);
         var traceId = Guid.NewGuid().ToString("N");
         var decisionSteps = new List<BotDecisionStep>();
+        var sourceReviewInvoked = false;
+        var sourceReviewSelectedMultipleQa = false;
         void Step(string key, string? detail = null)
         {
             var step = new BotDecisionStep(key, detail);
@@ -78,7 +80,8 @@ public class SupportBotService
                     ? string.Join(", ", mediaQaIds.Select(id => $"QA #{id}")
                         .Concat(result.Media.Select(x => x.OriginalFileName)))
                     : null);
-            return result with { DecisionSteps = decisionSteps.ToList() };
+            return result with { DecisionSteps = decisionSteps.ToList(),
+                LlmInvoked = result.LlmInvoked || sourceReviewInvoked };
         }
 
         await _audit.WriteAsync("Bot.Request.Started", new
@@ -101,6 +104,9 @@ public class SupportBotService
             .FirstOrDefaultAsync(x => x.Id == machineId, cancellationToken);
         var turn = await BotTurnClassifier.ClassifyAsync(question, conversationContext, _ollama,
             cancellationToken, machine);
+        if (turn.IsReliable && turn.Intent == BotTurnIntent.NewQuestion
+            && BotConversationPlanner.RefersToCurrentIssue(question, conversationContext))
+            turn = turn with { Intent = BotTurnIntent.Clarification, Source = "model-topic-continuity" };
         Step(turn.Intent switch
         {
             BotTurnIntent.NewQuestion => "BotTraceNewQuestion",
@@ -445,20 +451,45 @@ public class SupportBotService
             { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion, SearchResult = ragResult, ContextForLlm = _ragSearch.BuildContextForLlm(ragResult) });
         }
 
-        if (BotQaAmbiguity.GetChoices(retrievalQuestion, ragResult.Chunks, conversationPlan.IsFollowUp) is { } choices)
+        // Review the actual question against the selected evidence before any direct QA fallback.
+        // A high retrieval score alone does not establish that the named assembly matches.
+        if (technicalCode == null && supplementalRetrievalQuestion?.Contains(" | ", StringComparison.Ordinal) != true
+            && ragResult.Chunks.Count > 0
+            && (ragResult.Chunks.Count > 1 || BotExactQaSelector.Select(retrievalQuestion, ragResult.Chunks) == null))
         {
-            Step("BotTraceChoiceNeeded", $"{choices.First}; {choices.Second}");
-            if (isEnglish)
+            sourceReviewInvoked = true;
+            var sourceDecision = await BotSourceReview.AssessAsync(question, retrievalQuestion,
+                machine?.Model, machine?.SerialNumber, ragResult.Chunks, _ollama, isEnglish, cancellationToken);
+            if (sourceDecision?.Kind == BotSourceDecisionKind.Clarify)
             {
-                var first = await _translation.TranslateAsync(choices.First, "Russian", language, cancellationToken);
-                var second = await _translation.TranslateAsync(choices.Second, "Russian", language, cancellationToken);
-                choices = (string.IsNullOrWhiteSpace(first) ? choices.First : first,
-                    string.IsNullOrWhiteSpace(second) ? choices.Second : second);
+                Step("BotTraceChoiceNeeded", sourceDecision.Question);
+                return Complete(new BotAnswerResult(sourceDecision.Question!, false, [])
+                { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion,
+                    SearchResult = ragResult, LlmInvoked = true });
             }
-            var reply = string.Format(UiText.ForLanguage(isEnglish ? "en" : "ru", "BotQaAmbiguityQuestion"),
-                choices.First, choices.Second);
-            return Complete(new BotAnswerResult(reply, false, [])
-            { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion, SearchResult = ragResult });
+            if (sourceDecision?.Kind == BotSourceDecisionKind.Unavailable)
+            {
+                Step("BotTraceEvidenceMissing");
+                return Complete(new BotAnswerResult(
+                    UiText.ForLanguage(isEnglish ? "en" : "ru", "BotSourceInstructionUnavailable"), false, [])
+                { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion,
+                    SearchResult = ragResult, LlmInvoked = true });
+            }
+            if (sourceDecision?.Kind == BotSourceDecisionKind.Answer)
+            {
+                ragResult.Chunks = ragResult.Chunks.Where(x => sourceDecision.ChunkIds.Contains(x.ChunkId)).ToList();
+                sourceReviewSelectedMultipleQa = ragResult.Chunks.Count > 1
+                    && ragResult.Chunks.All(x => x.DocumentType == "QA" && x.QAStatus == "Verified"
+                        && !string.IsNullOrWhiteSpace(x.Solution));
+            }
+            else
+            {
+                Step("BotTraceModelUnavailable");
+                return Complete(new BotAnswerResult(
+                    UiText.ForLanguage(isEnglish ? "en" : "ru", "BotSourceReviewUnavailable"), false, [])
+                { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion,
+                    SearchResult = ragResult, LlmInvoked = true });
+            }
         }
 
         // A correction can reject part of the literal message. Match attachments to
@@ -483,6 +514,19 @@ public class SupportBotService
             mediaCount = answerMedia.Count,
             context
         }, traceId, cancellationToken);
+
+        if (sourceReviewSelectedMultipleQa)
+        {
+            var combined = await BuildDeterministicAnswerFromContextAsync(
+                ragResult, language, isEnglish, cancellationToken, includeAllSelectedQa: true);
+            if (!string.IsNullOrWhiteSpace(combined))
+            {
+                Step("BotTraceMultiQa", string.Join(", ", ragResult.Chunks.Select(x => x.QAEntryId)));
+                return Complete(new BotAnswerResult(combined, false, answerMedia)
+                { RetrievalQuestion = retrievalQuestion, SupplementalRetrievalQuestion = supplementalRetrievalQuestion,
+                    SearchResult = ragResult, ContextForLlm = context });
+            }
+        }
 
         var askedSensorNumber = Regex.Match(question,
             @"(?<![\p{L}\p{N}])\d{2,4}(?![\p{L}\p{N}])").Value;
@@ -819,7 +863,8 @@ public class SupportBotService
         string language,
         bool isEnglish,
         CancellationToken cancellationToken,
-        string? question = null)
+        string? question = null,
+        bool includeAllSelectedQa = false)
     {
         var qaCandidates = ragResult.Chunks
             .Where(x => string.Equals(x.DocumentType, "QA", StringComparison.OrdinalIgnoreCase)
@@ -831,7 +876,8 @@ public class SupportBotService
         var qaIds = !string.IsNullOrWhiteSpace(question)
             ? BotAnswerMediaSelector.SelectQaEntryIds(question, qaCandidates)
             : [];
-        var selectedQa = qaIds.Count >= 2
+        var selectedQa = includeAllSelectedQa ? qaCandidates
+            : qaIds.Count >= 2
             ? qaCandidates.Where(x => x.QAEntryId.HasValue && qaIds.Contains(x.QAEntryId.Value)).ToList()
             : qaCandidates.Take(1).ToList();
 

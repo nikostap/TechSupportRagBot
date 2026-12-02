@@ -9,6 +9,26 @@ public static class BotConversationPlanner
         "такой", "такая", "this", "that", "it", "same", "previous"
     ];
 
+    public static bool RefersToCurrentIssue(string question, string? history)
+    {
+        if (string.IsNullOrWhiteSpace(history) || BotIssueBoundary.StartsDifferentFault(question, history))
+            return false;
+        var previous = BotConversationHistory.Parse(history)
+            .Where(turn => turn.Role == "Клиент").Select(turn => turn.Text).TakeLast(3).ToArray();
+        if (previous.Length == 0) return false;
+        var normalized = question.ToLowerInvariant();
+        if (References.Any(reference => ContainsWord(normalized, reference))) return true;
+
+        static HashSet<string> TopicTerms(string text) =>
+            System.Text.RegularExpressions.Regex.Matches(text.ToLowerInvariant(), @"[\p{L}]{5,}")
+                .Select(match => match.Value[..5])
+                .Where(term => term is not ("давле" or "настр" or "регул" or "прове" or "ошиб" or "работ"
+                    or "стано" or "машин" or "пишет" or "какой" or "какая" or "какие" or "именно"))
+                .ToHashSet();
+        var currentTerms = TopicTerms(question);
+        return currentTerms.Count > 0 && previous.Any(turn => TopicTerms(turn).Overlaps(currentTerms));
+    }
+
     public static BotConversationPlan Create(string question, string? history, bool? forceFollowUp = null,
         BotTurnIntent interpretedIntent = BotTurnIntent.Unknown)
     {
@@ -22,8 +42,12 @@ public static class BotConversationPlanner
         var hasExchange = !string.IsNullOrWhiteSpace(previousClient) && !string.IsNullOrWhiteSpace(previousBot);
         var asksForExplanation = hasExchange && BotExplanationRequest.IsPureRequest(question);
         var normalized = question.ToLowerInvariant();
+        // A model may classify "part A, not part B" as negation. It still carries
+        // a new technical detail and must go through retrieval, not the yes/no branch.
         var isConfirmation = BotTurnClassifier.ClassifyCommonReply(question) is not null
-            || (question.Length <= 24 && interpretedIntent is BotTurnIntent.Affirmation or BotTurnIntent.Negation);
+            || (question.Length <= 24 && interpretedIntent is BotTurnIntent.Affirmation or BotTurnIntent.Negation
+                && !normalized.Contains(" а не ", StringComparison.Ordinal)
+                && !normalized.Contains(" но не ", StringComparison.Ordinal));
         var isNegative = isConfirmation && (interpretedIntent == BotTurnIntent.Negation
             || normalized is "нет" or "no" or "не то" or "не это");
         var hasReference = References.Any(x => ContainsWord(normalized, x));
@@ -81,7 +105,8 @@ public static class BotConversationPlanner
             if (BotSimplePhrase.Match(clientTurns[i]) != null) continue;
             var earlier = string.Join("\n", clientTurns.Take(i).Select(x => $"Клиент: {x}"));
             if (PositiveCorrection(clientTurns[i]) is not null
-                || LooksLikeIndependentQuestion(clientTurns[i])
+                || (LooksLikeIndependentQuestion(clientTurns[i])
+                    && !SharesTechnicalTerm(clientTurns[i - 1], clientTurns[i]))
                 || (clientTurns[i - 1].Length >= 12 && !IsBareConfirmation(clientTurns[i - 1])
                     && BotQuestionSpecificity.NeedsSymptom(clientTurns[i - 1])
                     && !BotQuestionSpecificity.NeedsSymptom(clientTurns[i]))

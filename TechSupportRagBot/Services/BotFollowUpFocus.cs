@@ -14,7 +14,8 @@ public static partial class BotFollowUpFocus
     {
         "ошибка", "ошибки", "станок", "станка", "после", "когда", "проверьте",
         "работает", "ситуация", "какой", "какая", "какие", "сейчас", "теперь",
-        "пишет", "показывает", "делать"
+        "пишет", "показывает", "делать", "настроить", "настройка", "выставить",
+        "регулировать", "регулировка", "его", "её", "нее", "него"
     }.Select(BotLexicalTerms.Stem).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<RagChunkCandidate> Select(
@@ -47,6 +48,9 @@ public static partial class BotFollowUpFocus
         IReadOnlyList<RagChunkCandidate> chunks, string? originalProblem, string latestDetail)
     {
         if (chunks.Count < 2) return null;
+        // A rejected part can occur in the same sentence as the correction.
+        // Keep both candidates for the AI evidence review instead of rewarding the rejected name.
+        if (Regex.IsMatch(latestDetail, @"\b(?:а\s+не|но\s+не|not)\b", RegexOptions.IgnoreCase)) return null;
         var issueTerms = DetailTerms(originalProblem);
         var detailTerms = DetailTerms(latestDetail);
         detailTerms.ExceptWith(issueTerms);

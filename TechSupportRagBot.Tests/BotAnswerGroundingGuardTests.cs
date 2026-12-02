@@ -113,6 +113,77 @@ public class BotAnswerGroundingGuardTests
     }
 
     [Fact]
+    public void AiSourceReviewSelectsOnlyAListedSourceOrRequestsClarification()
+    {
+        var chunks = new[]
+        {
+            new RagChunkCandidate { ChunkId = 153, Title = "Вторичный пневматический тормоз", DocumentType = "QA" },
+            new RagChunkCandidate { ChunkId = 170, Title = "Прижим барабана", DocumentType = "QA" }
+        };
+        var clarification = BotSourceReview.Parse(
+            "{\"decision\":\"clarify\",\"chunk_ids\":[],\"question\":\"О каком прижимном узле речь?\"}", chunks);
+        Assert.Equal(BotSourceDecisionKind.Clarify, clarification?.Kind);
+        Assert.Equal("О каком прижимном узле речь?", clarification?.Question);
+        Assert.Equal([153, 170], BotSourceReview.Parse(
+            "{\"decision\":\"answer\",\"chunk_ids\":[153,170],\"question\":\"\"}", chunks)?.ChunkIds);
+        Assert.Equal(BotSourceDecisionKind.Unavailable, BotSourceReview.Parse(
+            "{\"decision\":\"unavailable\",\"chunk_ids\":[],\"question\":\"\"}", chunks)?.Kind);
+        Assert.Null(BotSourceReview.Parse("{\"decision\":\"answer\",\"chunk_ids\":[999],\"question\":\"\"}", chunks));
+        Assert.Null(BotSourceReview.Parse("{\"decision\":\"clarify\",\"chunk_ids\":[],\"question\":\"Поставьте 1 бар.\"}", chunks));
+    }
+
+    [Theory]
+    [InlineData("ALF-506", "Как увеличить давление прижимного вала?", "Как увеличить давление прижимного вала?", "прижима барабана")]
+    [InlineData("L-800", "Где регулируется натяжение ленты?", "Где регулируется натяжение ленты?", "натяжение ленты")]
+    [InlineData("MS-300", "Как настроить тормоз?", "Как настроить тормоз?. Уточнения клиента: механический", "механический тормоз")]
+    public void AiReviewReceivesSelectedMachineAndResolvedIssue(string model, string current,
+        string resolved, string title)
+    {
+        var prompt = BotSourceReview.BuildPrompt(current, resolved, model, "012", [new RagChunkCandidate
+        {
+            ChunkId = 42, DocumentType = "QA", Title = title, Solution = "Проверенное решение."
+        }], false);
+        Assert.Contains(model, prompt);
+        Assert.Contains("012", prompt);
+        Assert.Contains(System.Text.Json.JsonSerializer.Serialize(current), prompt);
+        Assert.Contains(System.Text.Json.JsonSerializer.Serialize(resolved), prompt);
+        Assert.Contains(System.Text.Json.JsonSerializer.Serialize(title), prompt);
+    }
+
+    [Fact]
+    public void CorrectedPartAndLaterSetupQuestionKeepTheOriginalRequest()
+    {
+        const string original = "Как увеличить давление прижимного вала?";
+        var correctionHistory = $"Клиент: {original}\nБот: О каком именно узле речь?\n"
+            + "Клиент: Какой еще тормоз? Я писал про прижимной вал\nБот: Уточните узел.\n";
+        var correction = BotConversationPlanner.Create("Барабан а не аппликатор", correctionHistory,
+            interpretedIntent: BotTurnIntent.Negation);
+        Assert.False(correction.NeedsDetailClarification);
+        Assert.Equal(original, correction.OriginalProblem);
+        Assert.Contains("Барабан а не аппликатор", correction.SearchQuestion);
+
+        var history = $"Клиент: {original}\nБот: О каком именно узле речь?\n"
+            + "Клиент: Какой еще тормоз? Я писал про прижимной вал\nБот: Уточните узел.\n"
+            + "Клиент: Барабан а не аппликатор\nБот: Понял, барабан.\n";
+        var plan = BotConversationPlanner.Create("Как его выставить настроить?", history,
+            forceFollowUp: true, interpretedIntent: BotTurnIntent.Clarification);
+        Assert.Equal(original, plan.OriginalProblem);
+        Assert.Contains("Барабан а не аппликатор", plan.SearchQuestion);
+        Assert.Contains("Как его выставить настроить?", plan.SearchQuestion);
+
+        var candidates = new[]
+        {
+            new RagChunkCandidate { Title = "Как настроить вторичный тормоз аппликатора?", RerankScore = 1.8 },
+            new RagChunkCandidate { Title = "Какое давление прижима барабана установить?", RerankScore = 1.5 }
+        };
+        Assert.Null(BotFollowUpFocus.SelectByLatestDetail(candidates, original, "Барабан а не аппликатор"));
+        Assert.Null(BotFollowUpFocus.SelectByLatestDetail(candidates, original, "Как его выставить настроить?"));
+        Assert.True(BotConversationPlanner.RefersToCurrentIssue("Где именно выставить давление на барабане?", history));
+        Assert.True(BotConversationPlanner.RefersToCurrentIssue("Как его выставить настроить?", history));
+        Assert.False(BotConversationPlanner.RefersToCurrentIssue("А теперь ошибка на датчике S04", history));
+    }
+
+    [Fact]
     public void ExactIssuePhrasePreventsFalseAmbiguity()
     {
         var chunks = new List<RagChunkCandidate>
