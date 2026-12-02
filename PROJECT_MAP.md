@@ -6,6 +6,7 @@
 ## Быстрый старт для работы
 
 - Локальный сайт: `http://localhost:5028`.
+- Для изолированной проверки копии production используются отдельные Docker Compose project и порты; резервные базы, конфигурация и ключи хранятся вне репозитория. В режиме Development вход через localhost доступен без CAPTCHA даже при обращении через Docker-порт; публичный адрес по-прежнему требует CAPTCHA. Каталог `tmp` исключён из Docker-контекста сборки.
 - Production: `https://support.classeng.com/`.
 - Основная точка входа: `TechSupportRagBot/Pages/Index.cshtml`.
 - Общее меню и ресурсы: `TechSupportRagBot/Pages/Shared/_Layout.cshtml` и `_LoginPartial.cshtml`.
