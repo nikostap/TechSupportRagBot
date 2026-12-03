@@ -1,0 +1,11 @@
+@page
+@model TechSupportRagBot.Areas.Identity.Pages.Account.AccessDeniedModel
+@using TechSupportRagBot.Services
+@{
+    ViewData["Title"] = UiText.T(HttpContext, "AccessDeniedTitle");
+}
+<section class="panel narrow">
+    <h1>@UiText.T(HttpContext, "AccessDeniedTitle")</h1>
+    <p>@UiText.T(HttpContext, "AccessDenied")</p>
+    <a class="btn-secondary as-link" asp-area="" asp-page="/Index">@UiText.T(HttpContext, "ReturnHome")</a>
+</section>

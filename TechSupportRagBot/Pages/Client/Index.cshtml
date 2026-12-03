@@ -43,7 +43,7 @@
 <div class="panel">
     <h2>@TechSupportRagBot.Services.UiText.T(HttpContext, "RecentTickets", "Последние обращения")</h2>
     <div class="table-wrap">
-        <table>
+        <table class="client-recent-ticket-table">
             <thead>
                 <tr>
                     <th>@TechSupportRagBot.Services.UiText.T(HttpContext, "Subject", "Тема")</th>
@@ -57,16 +57,16 @@
             {
                 var hasUnread = Model.TicketsWithUnreadMessages.Contains(ticket.Id);
                 <tr class="@(hasUnread ? "unread-row" : "")">
-                    <td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Subject")">
                         @if (hasUnread)
                         {
                             <span class="unread-dot" title="@TechSupportRagBot.Services.UiText.T(HttpContext, "NewMessages", "Новые сообщения")"></span>
                         }
                         @ticket.Title
                     </td>
-                    <td>@ticket.Machine?.Name</td>
-                    <td>@TechSupportRagBot.Services.UiText.Status(HttpContext, ticket.Status)</td>
-                    <td><a asp-page="/Client/Ticket" asp-route-id="@ticket.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "Open", "Открыть")</a></td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Machine")">@ticket.Machine?.Name</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Status")">@TechSupportRagBot.Services.UiText.Status(HttpContext, ticket.Status)</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Actions")"><a asp-page="/Client/Ticket" asp-route-id="@ticket.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "Open", "Открыть")</a></td>
                 </tr>
             }
             </tbody>

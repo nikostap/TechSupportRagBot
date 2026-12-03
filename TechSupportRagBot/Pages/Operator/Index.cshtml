@@ -9,7 +9,16 @@
         <p class="eyebrow">@TechSupportRagBot.Services.UiText.T(HttpContext, "LineSupport")</p>
         <h1>@TechSupportRagBot.Services.UiText.T(HttpContext, "AssignedTickets")</h1>
     </div>
+    @if (Model.CanViewWaitingTickets)
+    {
+        <a class="btn-secondary as-link" asp-page="/Admin/Tickets" asp-route-StatusFilter="@TechSupportRagBot.Models.TicketStatuses.WaitingForOperator">@TechSupportRagBot.Services.UiText.T(HttpContext, "WaitingForOperator")</a>
+    }
 </section>
+
+@if (Model.TicketGroups.Count == 0)
+{
+    <p class="panel" role="status">@TechSupportRagBot.Services.UiText.T(HttpContext, "NoAssignedTickets")</p>
+}
 
 <div class="ticket-group-list">
 @foreach (var group in Model.TicketGroups)

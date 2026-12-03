@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.EntityFrameworkCore;
 using TechSupportRagBot.Data;
+using TechSupportRagBot.Services;
 
 namespace TechSupportRagBot.Pages.Client;
 
@@ -32,14 +33,13 @@ public class ActivateModel : PageModel
         }
 
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var user = await _db.Users.FirstAsync(x => x.Id == userId);
         var key = Input.Key.Trim().ToUpperInvariant();
 
-        var license = await _db.Licenses
-            .Include(x => x.Machine)
-            .FirstOrDefaultAsync(x => x.Key == key && x.IsActive);
+        var now = DateTime.UtcNow;
+        var license = await _db.Licenses.AsNoTracking().Current(now)
+            .FirstOrDefaultAsync(x => x.Key == key);
 
-        if (license == null || license.ExpiresAt < DateTime.UtcNow)
+        if (license == null)
         {
             ModelState.AddModelError(string.Empty, TechSupportRagBot.Services.UiText.T(HttpContext, "LicenseKeyInvalid"));
             return Page();
@@ -51,17 +51,29 @@ public class ActivateModel : PageModel
             return Page();
         }
 
-        user.ClientId = license.ClientId;
-        license.IsActivated = true;
-        license.ActivatedByUserId = userId;
-        license.ActivatedAt = DateTime.UtcNow;
-
-        if (license.Machine != null)
+        var cancellationToken = HttpContext.RequestAborted;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var linked = await _db.Users.Where(x => x.Id == userId && (x.ClientId == null || x.ClientId == license.ClientId))
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.ClientId, license.ClientId), cancellationToken);
+        if (linked == 0)
         {
-            license.Machine.IsLicenseActivated = true;
-            license.Machine.ActivatedByUserId = userId;
-            license.Machine.ActivatedAt = DateTime.UtcNow;
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "LicenseCompanyMismatch"));
+            return Page();
         }
+
+        var activated = await _db.Licenses.Current(now).Where(x => x.Id == license.Id && (!x.IsActivated || x.ActivatedByUserId == userId))
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.IsActivated, true)
+                .SetProperty(x => x.ActivatedByUserId, userId)
+                .SetProperty(x => x.ActivatedAt, now), cancellationToken);
+        if (activated == 0)
+        {
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "LicenseKeyInvalid"));
+            return Page();
+        }
+
+        await _db.Machines.Where(x => x.Id == license.MachineId)
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.IsLicenseActivated, true)
+                .SetProperty(x => x.ActivatedByUserId, userId).SetProperty(x => x.ActivatedAt, now), cancellationToken);
 
         var hasAccess = await _db.ClientMachines.AnyAsync(x =>
             x.ClientId == license.ClientId &&
@@ -76,7 +88,8 @@ public class ActivateModel : PageModel
             });
         }
 
-        await _db.SaveChangesAsync();
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         Message = TechSupportRagBot.Services.UiText.T(HttpContext, "LicenseActivatedMessage");
         return Page();

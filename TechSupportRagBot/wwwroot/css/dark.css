@@ -169,3 +169,10 @@ html[data-theme="dark"] .dispatch-theme .monthly-password-meta{color:#c8d9de}
 html[data-theme="dark"] .dispatch-theme .notice-soft,
 html[data-theme="dark"] .dispatch-theme .notice-success,
 html[data-theme="dark"] .dispatch-theme .notice-error{background:#263941;border-color:#48616b;color:#e1ebed}
+html[data-theme="dark"] .delete-confirm-card {
+  background: #1b2a32;
+  border-color: #506a76;
+  color: #edf4f5;
+}
+html[data-theme="dark"] .delete-confirm-card h2 { color: #edf4f5; }
+html[data-theme="dark"] .delete-confirm-card p { color: #b6c9d1; }

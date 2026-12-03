@@ -12,8 +12,11 @@ using TechSupportRagBot.Services;
 namespace TechSupportRagBot.Pages.Admin;
 
 [Authorize]
+[RequestFormLimits(ValueCountLimit = 11000, Order = 900)]
 public class QAModel : PageModel
 {
+    private const int MaxImportEntries = 900;
+
     private readonly ApplicationDbContext _db;
     private readonly QAService _qa;
     private readonly FileUploadValidationService _uploads;
@@ -76,6 +79,33 @@ public class QAModel : PageModel
     [BindProperty]
     public List<int> SelectedIds { get; set; } = new();
 
+    private const int PageSize = 50;
+
+    [BindProperty(SupportsGet = true)]
+    public int ListPage { get; set; } = 1;
+
+    [BindProperty(SupportsGet = true)]
+    public string? GroupKey { get; set; }
+
+    public List<QAGroup> Groups { get; private set; } = [];
+    public QAGroup? SelectedGroup { get; private set; }
+    public bool ShowEntries => GroupKey == "all" || SelectedGroup != null;
+    public bool HasMoreEntries { get; private set; }
+    public HashSet<int> IndexedEntryIds { get; private set; } = [];
+
+    public Dictionary<string, string> ListRoute(int page, string? groupKey = null) => new()
+    {
+        [nameof(GroupKey)] = groupKey ?? GroupKey ?? "", [nameof(ListPage)] = page.ToString(), [nameof(ScopeFilter)] = ScopeFilter ?? "",
+        [nameof(StatusFilter)] = StatusFilter ?? "", [nameof(MachineFilter)] = MachineFilter ?? "",
+        [nameof(SerialFilter)] = SerialFilter ?? "", [nameof(SearchQuery)] = SearchQuery ?? "",
+        [nameof(SearchMode)] = SearchMode ?? "", [nameof(SortOrder)] = SortOrder ?? ""
+    };
+
+    public sealed record QAGroup(string Model, string Serial, int Count)
+    {
+        public string Key { get; } = JsonSerializer.Serialize(new[] { Model, Serial });
+    }
+
     public List<QAEntry> Entries { get; private set; } = new();
 
     public List<KnowledgeCategory> Categories { get; private set; } = new();
@@ -102,8 +132,26 @@ public class QAModel : PageModel
         QAEntryStatuses.Deprecated
     ];
 
+    public async Task<IActionResult> OnGetGroupEntriesAsync()
+    {
+        ListPage = 1;
+        await LoadAsync(listOnly: true);
+        return Partial("_QAListPane", this);
+    }
+
+    public async Task<IActionResult> OnGetListBatchAsync()
+    {
+        await LoadAsync(listOnly: true);
+        return Partial("_QAEntriesBatch", this);
+    }
+
     public async Task OnGetAsync()
     {
+        ListPage = 1;
+        if (string.IsNullOrEmpty(GroupKey) && !string.IsNullOrWhiteSpace(SearchQuery))
+        {
+            GroupKey = "all";
+        }
         if (ScopeFilter == "Component" && !EditId.HasValue) Input.Scope = "Component";
         await LoadAsync();
         if (EditId.HasValue)
@@ -170,7 +218,7 @@ public class QAModel : PageModel
             return BadRequest();
         }
 
-        return RedirectToPage(new { StatusFilter, MachineFilter, SerialFilter, SearchQuery, SearchMode, SortOrder });
+        return RedirectToPage(new { ScopeFilter, StatusFilter, MachineFilter, SerialFilter, SearchQuery, SearchMode, SortOrder, ListPage, GroupKey });
     }
 
     public async Task<IActionResult> OnPostPreviewMetadataAsync(CancellationToken cancellationToken)
@@ -283,6 +331,13 @@ public class QAModel : PageModel
             await LoadAsync();
             return Page();
         }
+        if (parsed.Count > MaxImportEntries)
+        {
+            ModelState.AddModelError(string.Empty, string.Format(ValidationText("QAImportLimit"), MaxImportEntries));
+            await LoadAsync();
+            return Page();
+        }
+
         PreviewEntries = parsed.Select(FromEntry).ToList();
         if (PreviewEntries.Count == 0)
         {
@@ -295,6 +350,13 @@ public class QAModel : PageModel
 
     public async Task<IActionResult> OnPostConfirmImportAsync(CancellationToken cancellationToken)
     {
+        if (ConfirmEntries.Count > MaxImportEntries)
+        {
+            ModelState.AddModelError(string.Empty, string.Format(ValidationText("QAImportLimit"), MaxImportEntries));
+            await LoadAsync();
+            return Page();
+        }
+
         var selected = ConfirmEntries
             .Where(x => x.ImportSelected && !string.IsNullOrWhiteSpace(x.Question) && !string.IsNullOrWhiteSpace(x.Answer))
             .Select(x => ToEntry(x, x.Source == QAEntrySources.Generated ? QAEntrySources.Generated : QAEntrySources.Import))
@@ -302,6 +364,7 @@ public class QAModel : PageModel
 
         if (selected.Count == 0)
         {
+            PreviewEntries = ConfirmEntries;
             ModelState.AddModelError(string.Empty, ValidationText("QAValidationSelectEntry"));
             await LoadAsync();
             return Page();
@@ -320,7 +383,7 @@ public class QAModel : PageModel
     public async Task<IActionResult> OnPostReindexAsync(int id, CancellationToken cancellationToken)
     {
         await _qa.ReindexAsync(id, cancellationToken);
-        return RedirectToPage();
+        return RedirectToPage(ListRoute(1));
     }
 
     public async Task<IActionResult> OnPostGenerateMetadataAsync(int id, CancellationToken cancellationToken)
@@ -332,7 +395,7 @@ public class QAModel : PageModel
     public async Task<IActionResult> OnPostDeleteAsync(int id, CancellationToken cancellationToken)
     {
         await _qa.DeleteAsync(id, cancellationToken);
-        return RedirectToPage();
+        return RedirectToPage(ListRoute(1));
     }
 
     public async Task<IActionResult> OnPostBulkAsync(string bulkAction, CancellationToken cancellationToken)
@@ -353,7 +416,7 @@ public class QAModel : PageModel
             }
         }
 
-        return RedirectToPage(new { StatusFilter, MachineFilter, SerialFilter, SearchQuery, SearchMode, SortOrder });
+        return RedirectToPage(new { ScopeFilter, StatusFilter, MachineFilter, SerialFilter, SearchQuery, SearchMode, SortOrder, ListPage, GroupKey });
     }
 
     public async Task<IActionResult> OnPostDeleteAttachmentAsync(int id, int attachmentId, CancellationToken cancellationToken)
@@ -362,12 +425,10 @@ public class QAModel : PageModel
         return RedirectToPage(new { EditId = id });
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool listOnly = false)
     {
         var query = _db.QAEntries
-            .AsNoTracking()
-            .Include(x => x.Attachments)
-            .AsQueryable();
+            .AsNoTracking();
         if (ScopeFilter == "Component") query = query.Where(x => x.Scope == "Component");
         else if (ScopeFilter == "Machine") query = query.Where(x => x.Scope != "Component");
         if (!string.IsNullOrWhiteSpace(StatusFilter))
@@ -416,27 +477,57 @@ public class QAModel : PageModel
             }
         }
 
-        if (semanticIds != null)
-        {
-            var rank = semanticIds.Select((id, index) => new { id, index }).ToDictionary(x => x.id, x => x.index);
-            var semanticEntries = await query.ToListAsync();
-            Entries = semanticEntries
-                .OrderBy(x => rank.GetValueOrDefault(x.Id, int.MaxValue))
-                .ToList();
-        }
-        else
-        {
-            var ordered = SortOrder switch
+        var groups = await query.GroupBy(x => new
             {
-                "updated-asc" => query.OrderBy(x => x.UpdatedAt),
-                "question-asc" => query.OrderBy(x => x.Question),
-                "question-desc" => query.OrderByDescending(x => x.Question),
-                "status-asc" => query.OrderBy(x => x.Status).ThenByDescending(x => x.UpdatedAt),
-                "model-asc" => query.OrderBy(x => x.MachineModel).ThenByDescending(x => x.UpdatedAt),
-                _ => query.OrderByDescending(x => x.UpdatedAt)
-            };
-            Entries = await ordered.ToListAsync();
+                Model = (x.MachineModel ?? "").Trim(),
+                Serial = (x.SerialNumber ?? "").Trim()
+            })
+            .Select(group => new { group.Key.Model, group.Key.Serial, Count = group.Count() })
+            .ToListAsync(HttpContext.RequestAborted);
+        Groups = groups.Select(group => new QAGroup(group.Model, group.Serial, group.Count)).ToList();
+        SelectedGroup = Groups.Find(group => group.Key == GroupKey);
+        GroupKey = SelectedGroup?.Key ?? (GroupKey == "all" || !string.IsNullOrWhiteSpace(SearchQuery) ? "all" : null);
+        if (SelectedGroup is { } selected)
+        {
+            query = query.Where(x => (x.MachineModel ?? "").Trim() == selected.Model
+                && (x.SerialNumber ?? "").Trim() == selected.Serial);
         }
+        if (ShowEntries)
+        {
+            query = query.Include(x => x.Attachments);
+            var total = SelectedGroup?.Count ?? Groups.Sum(group => group.Count);
+            var totalPages = Math.Max(1, (int)Math.Ceiling((double)total / PageSize));
+            ListPage = Math.Clamp(ListPage, 1, totalPages);
+            HasMoreEntries = ListPage < totalPages;
+            var offset = (ListPage - 1) * PageSize;
+            if (semanticIds != null)
+            {
+                var eligibleIds = (await query.Select(x => x.Id).ToListAsync(HttpContext.RequestAborted)).ToHashSet();
+                var ids = semanticIds.Where(eligibleIds.Contains).Skip(offset).Take(PageSize).ToList();
+                var byId = await query.Where(x => ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, HttpContext.RequestAborted);
+                Entries = ids.Where(byId.ContainsKey).Select(id => byId[id]).ToList();
+            }
+            else
+            {
+                var ordered = SortOrder switch
+                {
+                    "updated-asc" => query.OrderBy(x => x.UpdatedAt),
+                    "question-asc" => query.OrderBy(x => x.Question),
+                    "question-desc" => query.OrderByDescending(x => x.Question),
+                    "status-asc" => query.OrderBy(x => x.Status).ThenByDescending(x => x.UpdatedAt),
+                    "model-asc" => query.OrderBy(x => x.MachineModel).ThenByDescending(x => x.UpdatedAt),
+                    _ => query.OrderByDescending(x => x.UpdatedAt)
+                };
+                Entries = await ordered.ThenBy(x => x.Id).Skip(offset).Take(PageSize).ToListAsync(HttpContext.RequestAborted);
+            }
+            var currentIds = Entries.Select(x => x.Id).ToList();
+            IndexedEntryIds = (await _db.KnowledgeChunks.AsNoTracking()
+                .Where(x => x.QAEntryId.HasValue && currentIds.Contains(x.QAEntryId.Value)
+                    && x.QdrantPointId != null && x.QdrantPointId != "")
+                .Select(x => x.QAEntryId!.Value).Distinct().ToListAsync(HttpContext.RequestAborted)).ToHashSet();
+        }
+
+        if (listOnly) return;
 
         Categories = await _db.KnowledgeCategories.AsNoTracking().OrderBy(x => x.Name).ToListAsync();
         Machines = await _db.Machines.AsNoTracking().OrderBy(x => x.Model).ThenBy(x => x.Name).ToListAsync();

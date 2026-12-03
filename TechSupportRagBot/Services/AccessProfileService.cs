@@ -186,6 +186,16 @@ public class AccessProfileService
         return user.ClientId.HasValue ? Client : Manager;
     }
 
+    public async Task<bool> CanRemoveAdministratorProfileAsync(ApplicationUser user, CancellationToken cancellationToken)
+    {
+        if (user.ClientId != null || AccountDeactivationService.IsDisabled(user)
+            || await ResolveProfileKeyAsync(user, cancellationToken) != Administrator) return true;
+
+        return await _db.Users.AnyAsync(x => x.Id != user.Id && x.ClientId == null
+            && x.AccessProfile == Administrator
+            && (x.LockoutEnd == null || x.LockoutEnd != AccountDeactivationService.DisabledUntil), cancellationToken);
+    }
+
     public static string NormalizeProfileKey(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))

@@ -51,7 +51,7 @@
         "deepseek-reasoner"
     };
 
-    var aiTunnelChatModels = new[]
+    var aiTunnelFallbackChatModels = new[]
     {
         "auto",
         "deepseek-r1",
@@ -61,6 +61,10 @@
         "gemini-2.5-flash",
         "qwen3-32b"
     };
+
+    var aiTunnelChatModels = Model.AiTunnelChatModels.Count > 0
+        ? Model.AiTunnelChatModels
+        : aiTunnelFallbackChatModels;
 
     var aiTunnelEmbeddingModels = new[]
     {
@@ -97,7 +101,7 @@
             <input id="machine-model-new" name="machineModel" maxlength="50" required />
             <button class="btn-main" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Add")</button>
         </form>
-        <form method="post" asp-page-handler="DeleteMachineModel" class="machine-model-delete-form">
+        <form method="post" asp-page-handler="DeleteMachineModel" class="machine-model-delete-form" data-confirm-delete>
             <label for="machine-model-delete">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteMachineModel")</label>
             <div class="machine-model-delete-controls">
                 <select id="machine-model-delete" name="machineModel" required>
@@ -146,6 +150,9 @@
         <label>@TechSupportRagBot.Services.UiText.T(HttpContext, "LlmModel")
             <select asp-for="Input.ChatModel" id="chat-model"></select>
         </label>
+        <div class="notice-soft" id="aitunnel-models-unavailable" role="status" hidden>
+            @TechSupportRagBot.Services.UiText.T(HttpContext, "AiTunnelModelsUnavailable")
+        </div>
 
         <label>@TechSupportRagBot.Services.UiText.T(HttpContext, "EmbeddingProvider")
             <select asp-for="Input.EmbeddingProvider" id="embedding-provider">
@@ -159,6 +166,13 @@
         <label>@TechSupportRagBot.Services.UiText.T(HttpContext, "EmbeddingModel")
             <select asp-for="Input.EmbeddingModel" id="embedding-model"></select>
         </label>
+
+        @if (Model.EmbeddingRequest is { } request)
+        {
+            <p class="notice-soft" role="status" data-embedding-request="@(request.Failed ? "failed" : "pending")">
+                @TechSupportRagBot.Services.UiText.T(HttpContext, request.Failed ? "EmbeddingIndexSwitchFailed" : "EmbeddingIndexSwitchPending")
+            </p>
+        }
 
         @if (Model.Models.Count == 0)
         {
@@ -335,7 +349,7 @@
         function refreshChatModels() {
             const provider = document.getElementById("chat-provider").value;
             const select = document.getElementById("chat-model");
-            const selected = select.value || current.chatModel;
+            const selected = current.chatModel;
             fillSelect(select, models.chat[provider] ?? [], selected, fallback.chat[provider]);
             current.chatModel = select.value;
         }
@@ -343,7 +357,7 @@
         function refreshEmbeddingModels() {
             const provider = document.getElementById("embedding-provider").value;
             const select = document.getElementById("embedding-model");
-            const selected = select.value || current.embeddingModel;
+            const selected = current.embeddingModel;
             fillSelect(select, models.embedding[provider] ?? [], selected, fallback.embedding[provider]);
             current.embeddingModel = select.value;
         }
@@ -360,5 +374,34 @@
 
         refreshChatModels();
         refreshEmbeddingModels();
+
+        if (@(Model.AiTunnelChatModels.Count == 0 ? "true" : "false")) {
+            fetch("https://api.aitunnel.ru/public/aitunnel/models/chat", { cache: "no-store" })
+                .then(response => {
+                    if (!response.ok) throw new Error(`AITunnel catalog: ${response.status}`);
+                    return response.json();
+                })
+                .then(catalog => {
+                    if (!catalog || typeof catalog !== "object" || Array.isArray(catalog))
+                        throw new Error("Invalid AITunnel catalog");
+                    const names = new Set(["auto"]);
+                    for (const [id, details] of Object.entries(catalog)) {
+                        names.add(id);
+                        const aliases = Array.isArray(details?.latest_aliases) ? details.latest_aliases : [];
+                        for (const alias of aliases) {
+                            if (typeof alias === "string" && alias.trim()) names.add(alias);
+                        }
+                    }
+                    if (names.size < 2) throw new Error("Empty AITunnel catalog");
+                    models.chat.AiTunnel = [...names].sort((a, b) => a.localeCompare(b));
+                    if (document.getElementById("chat-provider").value === "AiTunnel") {
+                        current.chatModel = document.getElementById("chat-model").value;
+                        refreshChatModels();
+                    }
+                })
+                .catch(() => {
+                    document.getElementById("aitunnel-models-unavailable").hidden = false;
+                });
+        }
     })();
 </script>

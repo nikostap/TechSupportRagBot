@@ -18,7 +18,7 @@ public sealed class LicenseMailService(
         var license = await db.Licenses.AsNoTracking()
             .Include(x => x.Client).ThenInclude(x => x!.Users).Include(x => x.Machine)
             .FirstOrDefaultAsync(x => x.Id == licenseId, cancellationToken);
-        if (license == null || !license.IsActive || license.ExpiresAt < DateTime.UtcNow)
+        if (license == null || !LicenseLifecycle.IsCurrent(license, DateTime.UtcNow))
             return LicenseKeyMailResult.Unavailable;
         var email = license.Client == null ? null : RecipientEmail(license.Client);
         if (license.Client == null || email == null)

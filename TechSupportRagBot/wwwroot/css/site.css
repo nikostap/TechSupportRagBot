@@ -2592,6 +2592,10 @@ details[open] > .ticket-accordion-summary .accordion-chevron {
   overflow-wrap: anywhere;
 }
 
+.bot-decision-trace .bot-trace-payload {
+  white-space: pre-wrap;
+}
+
 .bot-test-empty {
   align-self: center;
   margin: auto;
@@ -3069,22 +3073,16 @@ details[open] > .ticket-accordion-summary .accordion-chevron {
   transform: scale(1.04);
 }
 
-.delete-confirm-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: rgba(15, 23, 42, .42);
-  backdrop-filter: blur(8px);
-}
-
-.delete-confirm-modal[hidden] {
+dialog.delete-confirm-card:not([open]) {
   display: none;
 }
 
+dialog.delete-confirm-card::backdrop {
+  background: rgb(6 17 24 / 70%);
+}
+
 .delete-confirm-card {
+  margin: auto;
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 16px;

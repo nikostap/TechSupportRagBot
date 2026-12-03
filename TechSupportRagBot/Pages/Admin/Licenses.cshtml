@@ -1,5 +1,6 @@
 @page
 @model TechSupportRagBot.Pages.Admin.LicensesModel
+@using TechSupportRagBot.Services
 @{
     ViewData["Title"] = TechSupportRagBot.Services.UiText.T(HttpContext, "Licenses");
 }
@@ -20,7 +21,14 @@
     <div class="panel" role="status">@renewStatus</div>
 }
 
-<div class="split-layout">
+<nav class="component-tabs" aria-label="@UiText.T(HttpContext, "Licenses")">
+    <a class="@(!Model.Archive ? "active" : null)" aria-current="@(!Model.Archive ? "page" : null)" asp-page="/Admin/Licenses">@UiText.T(HttpContext, "CurrentLicenses")</a>
+    <a class="@(Model.Archive ? "active" : null)" aria-current="@(Model.Archive ? "page" : null)" asp-page="/Admin/Licenses" asp-route-Archive="true">@UiText.T(HttpContext, "ArchivedLicenses")</a>
+</nav>
+
+<div class="@(!Model.Archive ? "split-layout" : null)">
+    @if (!Model.Archive)
+    {
     <form method="post" class="panel">
         <h2>@TechSupportRagBot.Services.UiText.T(HttpContext, "IssueKey")</h2>
         <label>@TechSupportRagBot.Services.UiText.T(HttpContext, "Client")
@@ -36,9 +44,16 @@
         <button class="btn-main" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "CreateLicense")</button>
         <div asp-validation-summary="All" class="text-danger"></div>
     </form>
+    }
 
     <div class="panel">
-        <h2>@TechSupportRagBot.Services.UiText.T(HttpContext, "AccessKeys")</h2>
+        <h2>@UiText.T(HttpContext, Model.Archive ? "ArchivedLicenses" : "AccessKeys")</h2>
+        @if (Model.Licenses.Count == 0)
+        {
+            <p class="muted">@UiText.T(HttpContext, Model.Archive ? "NoArchivedLicenses" : "NoCurrentLicenses")</p>
+        }
+        else
+        {
         <div class="table-wrap">
             <table class="license-table">
                 <thead>
@@ -54,13 +69,14 @@
                 <tbody>
                 @foreach (var license in Model.Licenses)
                 {
+                    var status = LicenseLifecycle.StatusKey(license, Model.Now);
                     <tr>
-                        <td><code>@license.Key</code></td>
-                        <td>@license.Client?.Name<br /><small>@license.Client?.ContactEmail</small></td>
-                        <td>@license.Machine?.Name@if (!string.IsNullOrWhiteSpace(license.Machine?.SerialNumber)) { <br /><small>@TechSupportRagBot.Services.UiText.T(HttpContext, "SerialNumber"): @license.Machine.SerialNumber</small> }</td>
-                        <td>@Model.ExpiryDate(license.ExpiresAt)</td>
-                        <td>@(license.IsActivated ? TechSupportRagBot.Services.UiText.T(HttpContext, "Activated") : TechSupportRagBot.Services.UiText.T(HttpContext, "Issued"))</td>
-                        <td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Key")"><code>@license.Key</code></td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Client")">@license.Client?.Name<br /><small>@license.Client?.ContactEmail</small></td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Machine")">@license.Machine?.Name@if (!string.IsNullOrWhiteSpace(license.Machine?.SerialNumber)) { <br /><small>@TechSupportRagBot.Services.UiText.T(HttpContext, "SerialNumber"): @license.Machine.SerialNumber</small> }</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "ExpiresAt")">@LicenseLifecycle.ExpiryDate(HttpContext, license.ExpiresAt)</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Status")"><span class="status-pill license-state" data-license-state="@status">@UiText.T(HttpContext, status)</span></td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Actions")">
                             <div class="license-row-actions">
                                 @if (license.IsActive && license.ExpiresAt.HasValue)
                                 {
@@ -70,10 +86,13 @@
                                             data-license-serial="@license.Machine?.SerialNumber"
                                             data-license-min="@Model.RenewalMinDate(license.ExpiresAt.Value)">@TechSupportRagBot.Services.UiText.T(HttpContext, "RenewLicense")</button>
                                 }
+                                @if (!Model.Archive)
+                                {
                                 <form method="post" asp-page-handler="SendKey" asp-route-id="@license.Id" class="row-action">
                                     <button class="btn-secondary" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "SendLicenseMail")</button>
                                 </form>
-                                <form method="post" asp-page-handler="Delete" asp-route-id="@license.Id" class="row-action">
+                                }
+                                <form method="post" asp-page-handler="Delete" asp-route-Archive="@Model.Archive" asp-route-id="@license.Id" class="row-action" data-confirm-delete>
                                     <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Delete")</button>
                                 </form>
                             </div>
@@ -83,6 +102,7 @@
                 </tbody>
             </table>
         </div>
+        }
     </div>
 </div>
 
@@ -92,7 +112,7 @@
         <button type="button" class="license-renew-close" data-license-renew-close aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Cancel")">&times;</button>
     </div>
     <p id="license-renew-machine" class="muted"></p>
-    <form method="post" asp-page-handler="Renew" class="license-renew-dialog-form">
+    <form method="post" asp-page-handler="Renew" asp-route-Archive="@Model.Archive" class="license-renew-dialog-form">
         <input type="hidden" name="id" id="license-renew-id" />
         <label for="license-renew-date">@TechSupportRagBot.Services.UiText.T(HttpContext, "NewExpiryDate")</label>
         <input id="license-renew-date" name="RenewalExpiresAt" type="date" required />

@@ -18,7 +18,8 @@
         <div class="notice-success">@Model.StatusMessage</div>
     }
 
-    <div class="table-wrap">
+    <div asp-validation-summary="ModelOnly" class="text-danger" role="alert"></div>
+    <div class="table-wrap access-profiles-table">
         <table>
             <thead>
                 <tr>

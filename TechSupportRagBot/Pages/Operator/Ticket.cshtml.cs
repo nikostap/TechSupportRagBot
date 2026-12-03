@@ -13,47 +13,40 @@ namespace TechSupportRagBot.Pages.Operator;
 public class TicketModel : PageModel
 {
     private readonly ApplicationDbContext _db;
-    private readonly KnowledgeIngestionService _ingestion;
-    private readonly ResolvedTicketKnowledgeService _resolvedTicketKnowledge;
+    private readonly TicketWritingService _writing;
+    private readonly TicketClosingService _ticketClosing;
     private readonly ChatTranslationService _translation;
     private readonly OperatorTimeTrackingService _timeTracking;
-    private readonly IBackgroundTaskQueue _videoQueue;
     private readonly RagAuditLogger _auditLogger;
     private readonly ChatMessageDeletionService _messageDeletion;
     private readonly AccessProfileService _access;
     private readonly ChatTicketAccessService _ticketAccess;
-    private readonly FileStorageService _storage;
-    private readonly FileUploadValidationService _uploads;
 
     public TicketModel(
         ApplicationDbContext db,
-        KnowledgeIngestionService ingestion,
-        ResolvedTicketKnowledgeService resolvedTicketKnowledge,
+        TicketWritingService writing,
+        TicketClosingService ticketClosing,
         ChatTranslationService translation,
         OperatorTimeTrackingService timeTracking,
-        IBackgroundTaskQueue videoQueue,
         RagAuditLogger auditLogger,
         ChatMessageDeletionService messageDeletion,
         AccessProfileService access,
-        ChatTicketAccessService ticketAccess,
-        FileStorageService storage,
-        FileUploadValidationService uploads)
+        ChatTicketAccessService ticketAccess)
     {
         _db = db;
-        _ingestion = ingestion;
-        _resolvedTicketKnowledge = resolvedTicketKnowledge;
+        _writing = writing;
+        _ticketClosing = ticketClosing;
         _translation = translation;
         _timeTracking = timeTracking;
-        _videoQueue = videoQueue;
         _auditLogger = auditLogger;
         _messageDeletion = messageDeletion;
         _access = access;
         _ticketAccess = ticketAccess;
-        _storage = storage;
-        _uploads = uploads;
     }
 
     public Ticket? Ticket { get; private set; }
+
+    public bool HasOlderMessages { get; private set; }
 
     public List<ChatMessageView> Messages { get; private set; } = new();
 
@@ -87,7 +80,7 @@ public class TicketModel : PageModel
         return Page();
     }
 
-    public async Task<IActionResult> OnGetSnapshotAsync(int id)
+    public async Task<IActionResult> OnGetSnapshotAsync(int id, int visibleFromId = 0)
     {
         CurrentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         var ticket = await LoadTicketForCurrentOperatorAsync(id);
@@ -110,11 +103,12 @@ public class TicketModel : PageModel
             statusLabel = UiText.Status(HttpContext, ticket.Status),
             operatorUserId = ticket.OperatorUserId,
             messageCount,
+            visibleMessageCount = visibleFromId > 0 ? await messageQuery.CountAsync(x => x.Id >= visibleFromId) : messageCount,
             lastMessageId = lastMessageId ?? 0
         });
     }
 
-    public async Task<IActionResult> OnGetMessagesAsync(int id, int afterId = 0)
+    public async Task<IActionResult> OnGetMessagesAsync(int id, int afterId = 0, int? beforeId = null)
     {
         CurrentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (await LoadTicketForCurrentOperatorAsync(id) == null)
@@ -122,31 +116,36 @@ public class TicketModel : PageModel
             return NotFound();
         }
 
-        var messages = await _db.ChatMessages
-            .Include(x => x.AuthorUser)
-            .Include(x => x.Attachments)
-            .Include(x => x.Translations)
-            .Include(x => x.OperatorReads)
-            .Where(x => x.TicketId == id && x.Id > afterId)
-            .OrderBy(x => x.Id)
-            .Take(100)
-            .ToListAsync();
-        await MarkMessagesReadAsync(messages);
+        var query = MessageHistory(id);
+        var limit = beforeId.HasValue ? ChatMessageFeed.HistoryPageSize : 100;
+        var messages = await (beforeId.HasValue
+                ? query.Where(x => x.Id < beforeId.Value).OrderByDescending(x => x.Id)
+                : query.Where(x => x.Id > afterId).OrderBy(x => x.Id))
+            .Take(beforeId.HasValue ? limit + 1 : limit).ToListAsync(HttpContext.RequestAborted);
+        var hasOlderMessages = beforeId.HasValue && messages.Count > limit;
+        if (beforeId.HasValue)
+        {
+            if (hasOlderMessages) messages.RemoveAt(limit);
+            messages.Reverse();
+        }
+        else if (messages.Count > 0)
+            await MarkOperatorMessagesReadAsync(id, afterId, messages[^1].Id);
         var currentUser = await _db.Users.AsNoTracking().FirstOrDefaultAsync(x => x.Id == CurrentUserId);
         return new JsonResult(new
         {
             ok = true,
+            hasOlderMessages,
             messages = BuildMessageViews(messages, currentUser).Select(item => ChatMessageFeed.ToPayload(item.Message,
                 item.NeedsTranslation, item.Translation, CurrentUserId)).ToList()
         });
     }
 
-    public async Task<IActionResult> OnGetMessageIdsAsync(int id)
+    public async Task<IActionResult> OnGetMessageIdsAsync(int id, int fromId = 0)
     {
         CurrentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (await LoadTicketForCurrentOperatorAsync(id) == null) return NotFound();
         return new JsonResult(new { ok = true, ids = await _db.ChatMessages.AsNoTracking()
-            .Where(x => x.TicketId == id).Select(x => x.Id).ToListAsync() });
+            .Where(x => x.TicketId == id && x.Id >= fromId).Select(x => x.Id).ToListAsync() });
     }
 
     public async Task<IActionResult> OnPostAssignAsync(int id)
@@ -166,17 +165,7 @@ public class TicketModel : PageModel
             return Forbid();
         }
 
-        Ticket!.OperatorUserId = CurrentUserId;
-        if (!Ticket.OperatorAssignments.Any(x => x.OperatorUserId == CurrentUserId))
-        {
-            _db.TicketOperatorAssignments.Add(new TicketOperatorAssignment
-            {
-                TicketId = id,
-                OperatorUserId = CurrentUserId
-            });
-        }
-        Ticket.Status = TicketStatuses.InProgress;
-        await _db.SaveChangesAsync();
+        await _writing.AssignAsync(id, CurrentUserId, takeToWork: true, HttpContext.RequestAborted);
 
         return RedirectToPage(new { id });
     }
@@ -210,45 +199,24 @@ public class TicketModel : PageModel
 
         if ((hasText || hasAttachment) && Ticket!.Status != TicketStatuses.Closed)
         {
-            Ticket.OperatorUserId ??= CurrentUserId;
-            if (!Ticket.OperatorAssignments.Any(x => x.OperatorUserId == CurrentUserId))
-            {
-                _db.TicketOperatorAssignments.Add(new TicketOperatorAssignment
-                {
-                    TicketId = id,
-                    OperatorUserId = CurrentUserId
-                });
-            }
-
-            Ticket.Status = TicketStatuses.InProgress;
             var normalizedMessageText = TextEncodingRepairService.RepairIfNeeded(MessageText).Trim();
-
-            var message = new ChatMessage
-            {
-                TicketId = id,
-                AuthorUserId = CurrentUserId,
-                Text = normalizedMessageText,
-                IsReadByOperator = true
-            };
-
-            _db.ChatMessages.Add(message);
-            await _db.SaveChangesAsync();
-            createdMessage = message;
-
             try
             {
-                createdAttachment = await SaveAttachmentAsync(message);
+                createdMessage = await _writing.SendAsync(id, CurrentUserId!, normalizedMessageText, AttachmentFile,
+                    isOperator: true, HttpContext.RequestAborted);
+                createdAttachment = createdMessage?.Attachments.SingleOrDefault();
             }
-            catch (Exception ex) when (IsAjaxRequest())
+            catch (Exception ex) when (hasAttachment && ex is not OperationCanceledException)
             {
-                _db.ChatMessages.Remove(message);
-                await _db.SaveChangesAsync();
                 await LogVideoUploadRejectedAsync(id, ex.Message);
-                return new JsonResult(new { ok = false, error = UiText.T(HttpContext, "UploadError") });
+                if (IsAjaxRequest())
+                    return new JsonResult(new { ok = false, error = UiText.T(HttpContext, "UploadError") });
+                TempData["MessageUploadFailed"] = true;
+                return RedirectToPage(new { id });
             }
-            await _db.SaveChangesAsync();
 
-            await _timeTracking.TrackActivityAsync(CurrentUserId, id, HttpContext.RequestAborted);
+            if (createdMessage != null)
+                await _timeTracking.TrackActivityAsync(CurrentUserId, id, HttpContext.RequestAborted);
         }
 
         if (IsAjaxRequest())
@@ -370,35 +338,7 @@ public class TicketModel : PageModel
             return Forbid();
         }
 
-        Ticket!.Status = TicketStatuses.Closed;
-        Ticket.ClosedAt = DateTime.UtcNow;
-        Ticket.OperatorUserId ??= CurrentUserId;
-        var rawMessages = await _db.ChatMessages
-                .Include(x => x.AuthorUser)
-                .Where(x => x.TicketId == id && !string.IsNullOrWhiteSpace(x.Text))
-                .OrderBy(x => x.CreatedAt)
-                .ToListAsync();
-
-        var knowledgeItems = await _resolvedTicketKnowledge.BuildManyAsync(Ticket, rawMessages, HttpContext.RequestAborted);
-        foreach (var knowledge in knowledgeItems)
-        {
-            _db.ResolvedAnswers.Add(new ResolvedAnswer
-            {
-                TicketId = id,
-                MachineId = Ticket.MachineId,
-                Title = knowledge.Title ?? Ticket.Title,
-                Question = knowledge.Question,
-                Answer = knowledge.Answer,
-                AlternativeQuestions = knowledge.AlternativeQuestions,
-                Tags = knowledge.Tags,
-                NodeName = knowledge.NodeName,
-                ProblemType = knowledge.ProblemType,
-                Confidence = knowledge.Confidence,
-                Status = ResolvedAnswerStatuses.Draft,
-                Category = string.IsNullOrWhiteSpace(knowledge.Category) ? "Решённые обращения" : knowledge.Category
-            });
-        }
-        await _db.SaveChangesAsync(HttpContext.RequestAborted);
+        await _ticketClosing.CloseAsync(Ticket!, CurrentUserId, confirmation: null, HttpContext.RequestAborted);
 
         return RedirectToPage(new { id });
     }
@@ -512,44 +452,35 @@ public class TicketModel : PageModel
             return false;
         }
 
-        var rawMessages = await _db.ChatMessages
-            .Include(x => x.AuthorUser)
-            .Include(x => x.Attachments)
-            .Include(x => x.Translations)
-            .Include(x => x.OperatorReads)
-            .Where(x => x.TicketId == id)
-            .OrderBy(x => x.CreatedAt)
-            .ToListAsync();
+        var rawMessages = await MessageHistory(id).OrderByDescending(x => x.Id)
+            .Take(ChatMessageFeed.HistoryPageSize + 1).ToListAsync(HttpContext.RequestAborted);
+        HasOlderMessages = rawMessages.Count > ChatMessageFeed.HistoryPageSize;
+        if (HasOlderMessages) rawMessages.RemoveAt(ChatMessageFeed.HistoryPageSize);
+        rawMessages.Reverse();
 
         var currentUser = await _db.Users.FirstOrDefaultAsync(x => x.Id == CurrentUserId);
         Messages = BuildMessageViews(rawMessages, currentUser);
 
-        await MarkMessagesReadAsync(rawMessages);
+        if (rawMessages.Count > 0) await MarkOperatorMessagesReadAsync(id, 0, rawMessages[^1].Id);
 
         return true;
     }
 
-    private async Task MarkMessagesReadAsync(IEnumerable<ChatMessage> messages)
+    private async Task MarkOperatorMessagesReadAsync(int ticketId, int afterId, int lastId)
     {
         if (string.IsNullOrWhiteSpace(CurrentUserId)) return;
-
-        var unread = messages.Where(x => x.AuthorUserId != CurrentUserId
-            && !x.OperatorReads.Any(read => read.OperatorUserId == CurrentUserId)).ToList();
-        if (unread.Count > 0)
-        {
-            foreach (var message in unread)
-            {
-                message.IsReadByOperator = true;
-                _db.ChatMessageOperatorReads.Add(new ChatMessageOperatorRead
-                {
-                    ChatMessageId = message.Id,
-                    OperatorUserId = CurrentUserId
-                });
-            }
-
-            await _db.SaveChangesAsync();
-        }
+        var now = DateTime.UtcNow;
+        await _db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ChatMessageOperatorReads" ("ChatMessageId", "OperatorUserId", "ReadAt")
+            SELECT "Id", {CurrentUserId}, {now} FROM "ChatMessages"
+            WHERE "TicketId" = {ticketId} AND "Id" > {afterId} AND "Id" <= {lastId} AND "AuthorUserId" <> {CurrentUserId}
+            ON CONFLICT ("ChatMessageId", "OperatorUserId") DO NOTHING
+            """, HttpContext.RequestAborted);
     }
+
+    private IQueryable<ChatMessage> MessageHistory(int id) => _db.ChatMessages.AsNoTracking()
+        .Where(x => x.TicketId == id).Include(x => x.AuthorUser).Include(x => x.Attachments)
+        .Include(x => x.Translations).AsSplitQuery();
 
     private List<ChatMessageView> BuildMessageViews(List<ChatMessage> messages, ApplicationUser? currentUser)
     {
@@ -572,57 +503,6 @@ public class TicketModel : PageModel
 
         return result;
     }
-    private async Task<Attachment?> SaveAttachmentAsync(ChatMessage message)
-    {
-        if (AttachmentFile is not { Length: > 0 })
-        {
-            return null;
-        }
-
-        await using var upload = await _uploads.ValidateAsync(
-            AttachmentFile,
-            UploadPurpose.Chat,
-            HttpContext.RequestAborted);
-        var isVideo = upload.Kind == UploadKind.Video;
-        var provider = await _storage.GetSelectedProviderAsync(HttpContext.RequestAborted);
-        var publicId = Guid.NewGuid();
-        var storedName = isVideo ? $"{publicId:N}.source{upload.Extension}" : $"{publicId:N}{upload.Extension}";
-        var storageKey = isVideo
-            ? $"temp/{message.TicketId}/{storedName}"
-            : $"chat/{message.TicketId}/{storedName}";
-        await _storage.SaveAsync(
-            provider,
-            storageKey,
-            upload.Content,
-            upload.ContentType,
-            HttpContext.RequestAborted);
-        var attachment = new Attachment
-        {
-            PublicId = publicId,
-            ChatMessageId = message.Id,
-            OriginalFileName = upload.OriginalFileName,
-            StoredFileName = storedName,
-            FilePath = isVideo ? string.Empty : storageKey,
-            StorageProvider = provider,
-            TempFilePath = isVideo ? storageKey : null,
-            TempStorageProvider = isVideo ? provider : null,
-            ContentType = upload.ContentType,
-            SizeBytes = upload.Length,
-            OriginalSize = upload.Length,
-            Status = isVideo ? AttachmentStatuses.Processing : AttachmentStatuses.Ready
-        };
-
-        _db.Attachments.Add(attachment);
-        await _db.SaveChangesAsync();
-
-        if (isVideo)
-        {
-            await _videoQueue.QueueAsync(new VideoProcessingTask(attachment.Id));
-        }
-
-        return attachment;
-    }
-
     private bool IsAjaxRequest()
     {
         return string.Equals(Request.Headers.XRequestedWith, "XMLHttpRequest", StringComparison.OrdinalIgnoreCase);

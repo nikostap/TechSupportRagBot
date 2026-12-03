@@ -21,6 +21,8 @@ public class NewTicketModel : PageModel
     [BindProperty]
     public TicketInput Input { get; set; } = new();
 
+    public bool HasEligibleMachines { get; private set; }
+
     public SelectList MachineOptions { get; private set; } = new(Array.Empty<object>());
 
     public async Task OnGetAsync() => await LoadAsync();
@@ -28,21 +30,20 @@ public class NewTicketModel : PageModel
     public async Task<IActionResult> OnPostAsync()
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
-        var clientId = await _db.Users
-            .Where(x => x.Id == userId)
-            .Select(x => x.ClientId)
-            .FirstOrDefaultAsync();
-
-        var hasAccess = clientId != null
-            && await _db.ClientMachines.AnyAsync(x => x.ClientId == clientId && x.MachineId == Input.MachineId);
-
-        if (!hasAccess)
-        {
-            ModelState.AddModelError(string.Empty, TechSupportRagBot.Services.UiText.T(HttpContext, "MachineAccessDenied"));
-        }
-
         if (!ModelState.IsValid)
         {
+            await LoadAsync();
+            return Page();
+        }
+
+        var cancellationToken = HttpContext.RequestAborted;
+        await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+        // Serialize creation with revocation of the company's last matching license.
+        var licensed = await EligibleLicenses(userId).Where(x => x.MachineId == Input.MachineId)
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.IsActive, x => x.IsActive), cancellationToken);
+        if (licensed == 0)
+        {
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "TicketLicenseRequired"));
             await LoadAsync();
             return Page();
         }
@@ -55,33 +56,23 @@ public class NewTicketModel : PageModel
             Status = TicketStatuses.New
         };
 
-        _db.Tickets.Add(ticket);
-        await _db.SaveChangesAsync();
-
-        _db.ChatMessages.Add(new ChatMessage
+        ticket.Messages.Add(new ChatMessage
         {
-            TicketId = ticket.Id,
             AuthorUserId = userId,
             Text = TextEncodingRepairService.RepairIfNeeded(Input.Question).Trim(),
             IsReadByClient = true
         });
-
-        await _db.SaveChangesAsync();
+        _db.Tickets.Add(ticket);
+        await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return RedirectToPage("/Client/Ticket", new { id = ticket.Id });
     }
 
     private async Task LoadAsync()
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-        var clientId = await _db.Users.Where(x => x.Id == userId).Select(x => x.ClientId).FirstOrDefaultAsync();
-        var machines = clientId == null
-            ? new List<Machine>()
-            : await _db.ClientMachines
-                .Include(x => x.Machine)
-                .Where(x => x.ClientId == clientId)
-                .Select(x => x.Machine!)
-                .OrderBy(x => x.Name)
-                .ToListAsync();
+        var machines = await EligibleMachines(userId).OrderBy(x => x.Name).ToListAsync(HttpContext.RequestAborted);
+        HasEligibleMachines = machines.Count > 0;
 
         MachineOptions = new SelectList(
             machines.Select(x => new
@@ -96,6 +87,17 @@ public class NewTicketModel : PageModel
             }),
             "Id",
             "DisplayName");
+    }
+
+    private IQueryable<Machine> EligibleMachines(string? userId) =>
+        EligibleLicenses(userId).Select(license => license.Machine!).Distinct();
+
+    private IQueryable<License> EligibleLicenses(string? userId)
+    {
+        var now = DateTime.UtcNow;
+        return _db.Licenses.AsNoTracking().Current(now).Where(license => license.IsActivated
+            && _db.Users.Any(user => user.Id == userId && user.ClientId == license.ClientId)
+            && _db.ClientMachines.Any(link => link.ClientId == license.ClientId && link.MachineId == license.MachineId));
     }
 
     public class TicketInput

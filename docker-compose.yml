@@ -1,5 +1,12 @@
+x-log-settings: &log-settings
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "1"
+
 services:
   app:
+    logging: *log-settings
     build:
       context: .
       dockerfile: Dockerfile
@@ -20,6 +27,7 @@ services:
     restart: unless-stopped
 
   postgres:
+    logging: *log-settings
     image: postgres:16-alpine
     env_file:
       - .env
@@ -39,6 +47,7 @@ services:
     restart: unless-stopped
 
   qdrant:
+    logging: *log-settings
     image: qdrant/qdrant:v1.11.5
     ports:
       - "127.0.0.1:6333:6333"
@@ -48,6 +57,7 @@ services:
     restart: unless-stopped
 
   libretranslate:
+    logging: *log-settings
     image: libretranslate/libretranslate:latest
     entrypoint: ["./venv/bin/libretranslate"]
     command:
@@ -69,6 +79,7 @@ services:
     restart: unless-stopped
 
   ollama:
+    logging: *log-settings
     image: ollama/ollama:latest
     profiles:
       - ollama

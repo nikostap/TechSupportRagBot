@@ -19,7 +19,10 @@ public sealed class BotDialogueSystemTests
     [InlineData("Договорились", BotSimplePhraseKind.Acknowledgement)]
     [InlineData("Отлично", BotSimplePhraseKind.Acknowledgement)]
     [InlineData("Супер", BotSimplePhraseKind.Acknowledgement)]
-    [InlineData("Всё заработало", BotSimplePhraseKind.Acknowledgement)]
+    [InlineData("Всё заработало", BotSimplePhraseKind.Resolved)]
+    [InlineData("Вопрос решён", BotSimplePhraseKind.Resolved)]
+    [InlineData("Теперь работает!", BotSimplePhraseKind.Resolved)]
+    [InlineData("It works now", BotSimplePhraseKind.Resolved)]
     [InlineData("OK", BotSimplePhraseKind.Acknowledgement)]
     [InlineData("Got it", BotSimplePhraseKind.Acknowledgement)]
     [InlineData("Makes sense", BotSimplePhraseKind.Acknowledgement)]
@@ -36,6 +39,10 @@ public sealed class BotDialogueSystemTests
     [InlineData("Hello", BotSimplePhraseKind.Greeting)]
     [InlineData("Пока", BotSimplePhraseKind.Farewell)]
     [InlineData("До связи", BotSimplePhraseKind.Farewell)]
+    [InlineData("Хорошего дня", BotSimplePhraseKind.Farewell)]
+    [InlineData("No more questions", BotSimplePhraseKind.Farewell)]
+    [InlineData("Проверю", BotSimplePhraseKind.WillCheck)]
+    [InlineData("Сообщу результат", BotSimplePhraseKind.WillCheck)]
     [InlineData("Goodbye", BotSimplePhraseKind.Farewell)]
     public async Task SimplePhrasesSkipTechnicalClassification(string reply, BotSimplePhraseKind kind)
     {
@@ -64,6 +71,8 @@ public sealed class BotDialogueSystemTests
     [InlineData("Спасибо, но датчик не светится")]
     [InlineData("Спасибо, а теперь ошибка давления")]
     [InlineData("Пока датчик не горит")]
+    [InlineData("Получилось?")]
+    [InlineData("Заработало, но датчик не реагирует")]
     public void CourtesyWithNewTechnicalInformationStillNeedsRouting(string reply)
     {
         Assert.Null(BotTurnClassifier.ClassifyCourtesyReply(reply));

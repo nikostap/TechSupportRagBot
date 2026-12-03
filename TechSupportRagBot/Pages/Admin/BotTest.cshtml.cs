@@ -93,21 +93,18 @@ public class BotTestModel : PageModel
         var language = ChatTranslationService.NormalizeLanguage(Input.Language);
         var session = await CurrentSessionAsync();
         var saved = ReadHistory(session?.HistoryJson);
-        var turns = Input.ChatMode && saved?.MachineId == Input.MachineId && saved.Language == language
-            ? saved.Turns.TakeLast(12).ToList()
-            : [];
-        var context = Input.ChatMode
-            ? string.Join("\n", turns.Select(x => $"{(x.IsBot ? "Бот" : "Клиент")}: {NormalizeForContext(x.Text)}"))
-            : null;
-
+        var continuing = Input.ChatMode && saved?.MachineId == Input.MachineId && saved.Language == language;
+        var turns = continuing ? saved!.Turns.TakeLast(12).ToList() : [];
         Action<BotDecisionStep>? onStep = null;
         if (Input.ProgressId is Guid progressId && User.FindFirstValue(ClaimTypes.NameIdentifier) is { } userId)
         {
             _progress.Start(progressId, userId);
             onStep = step => _progress.Add(progressId, step);
         }
-        BotAnswer = await _bot.AnswerAsync(Input.Question, Input.MachineId.Value, language, context,
-            cancellationToken, onStep);
+        BotAnswer = await _bot.AnswerAsync(Input.Question, Input.MachineId.Value, language,
+            cancellationToken, onStep,
+            priorTurns: turns.Select(turn => new BotChatTurn(turn.IsBot, turn.Text)).ToArray(),
+            includeClassificationTrace: true);
         RetrievalQuestion = BotAnswer.RetrievalQuestion;
         SupplementalRetrievalQuestion = BotAnswer.SupplementalRetrievalQuestion;
         SearchResult = BotAnswer.SearchResult;
@@ -119,17 +116,15 @@ public class BotTestModel : PageModel
             turns.Add(new BotTestTurn(false, Input.Question.Trim()[..Math.Min(Input.Question.Trim().Length, 1500)]));
             turns.Add(new BotTestTurn(true, BotAnswer.Text[..Math.Min(BotAnswer.Text.Length, 4000)],
                 BotAnswer.Media
-                    .Where(x => x.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                        || x.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
-                    .Take(12)
                     .Select(x => new BotTestMedia(x.PublicId, x.OriginalFileName, x.ContentType))
                     .ToList(),
                 BotAnswer.DecisionSteps.Take(20)
                     .Select(x => new BotDecisionStep(x.Key,
-                        x.Detail is { Length: > 1200 } ? x.Detail[..1200] : x.Detail))
+                        x.Detail is { Length: > 30000 } ? x.Detail[..30000] : x.Detail))
                     .ToList()));
             History = turns.TakeLast(12).ToList();
-            Input.HistoryJson = _historyProtector.Protect(JsonSerializer.Serialize(new BotTestHistory(Input.MachineId.Value, language, History)));
+            Input.HistoryJson = _historyProtector.Protect(JsonSerializer.Serialize(
+                new BotTestHistory(Input.MachineId.Value, language, History)));
             var sessionUserId = User.FindFirstValue(ClaimTypes.NameIdentifier)!;
             session ??= new BotTestSession { UserId = sessionUserId };
             if (_db.Entry(session).State == EntityState.Detached) _db.BotTestSessions.Add(session);
@@ -173,22 +168,23 @@ public class BotTestModel : PageModel
             steps = _progress.Read(requestId, userId).Select(step => new
             {
                 label = UiText.T(HttpContext, step.Key),
-                detail = step.Detail
+                detail = step.Detail,
+                multiline = step.Key is "BotTraceClassifierInput" or "BotTraceClassifierResponse"
             })
         });
     }
 
     private BotTestHistory? ReadHistory(string? json)
     {
-        if (string.IsNullOrWhiteSpace(json) || json.Length > 100000) return null;
+        if (string.IsNullOrWhiteSpace(json) || json.Length > 500000) return null;
         try
         {
             var saved = JsonSerializer.Deserialize<BotTestHistory>(_historyProtector.Unprotect(json));
             if (saved?.Turns is null || saved.Turns.Count > 12 || saved.Turns.Any(x =>
                 x.Text.Length > (x.IsBot ? 4000 : 1500)
-                || x.Media is { Count: > 12 }
+                || x.Media is { Count: > 100 }
                 || x.Trace is { Count: > 20 }
-                || (x.Trace?.Any(step => step.Key.Length > 80 || step.Detail?.Length > 1200) == true)
+                || (x.Trace?.Any(step => step.Key.Length > 80 || step.Detail?.Length > 30000) == true)
                 || (x.Media?.Any(media => media.OriginalFileName.Length > 255
                     || media.ContentType.Length > 100
                     || !(media.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
@@ -197,9 +193,6 @@ public class BotTestModel : PageModel
         }
         catch (Exception ex) when (ex is JsonException or System.Security.Cryptography.CryptographicException) { return null; }
     }
-
-    private static string NormalizeForContext(string text) =>
-        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private Task<BotTestSession?> CurrentSessionAsync()
     {

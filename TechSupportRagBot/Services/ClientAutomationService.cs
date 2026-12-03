@@ -21,13 +21,18 @@ public sealed class ClientAutomationService(
 
     internal async Task RenewLicensesAsync(DateOnly today, CancellationToken cancellationToken)
     {
-        var tomorrowUtc = TimeZoneInfo.ConvertTimeToUtc(
-            DateTime.SpecifyKind(today.AddDays(1).ToDateTime(TimeOnly.MinValue), DateTimeKind.Unspecified), Moscow);
-        var licenses = await db.Licenses
+        var dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(today.ToDateTime(TimeOnly.MinValue), Moscow);
+        var tomorrowUtc = TimeZoneInfo.ConvertTimeToUtc(today.AddDays(1).ToDateTime(TimeOnly.MinValue), Moscow);
+        var current = db.Licenses.Current(dayStartUtc);
+        var candidates = await db.Licenses
             .Where(x => x.IsActive && x.IsActivated && x.ExpiresAt != null
                 && x.ExpiresAt < tomorrowUtc && db.ClientMachineAutomations.Any(a =>
-                    a.ClientId == x.ClientId && a.MachineId == x.MachineId && a.AutoRenewSupportLicense))
-            .ToListAsync(cancellationToken);
+                    a.ClientId == x.ClientId && a.MachineId == x.MachineId && a.AutoRenewSupportLicense)
+                && !current.Any(other => other.ClientId == x.ClientId && other.MachineId == x.MachineId
+                    && other.Id != x.Id && (other.ExpiresAt == null || other.ExpiresAt > x.ExpiresAt
+                        || other.ExpiresAt == x.ExpiresAt && other.Id > x.Id)))
+            .OrderByDescending(x => x.ExpiresAt).ThenByDescending(x => x.Id).ToListAsync(cancellationToken);
+        var licenses = candidates.DistinctBy(x => (x.ClientId, x.MachineId)).ToList();
         foreach (var license in licenses)
         {
             var expiration = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(license.ExpiresAt!.Value, Moscow));

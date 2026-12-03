@@ -104,9 +104,23 @@
 </div>
 
 <section class="panel">
-    <h2>@TechSupportRagBot.Services.UiText.T(HttpContext, "DetailsReport")</h2>
+    <h2 id="time-report">@TechSupportRagBot.Services.UiText.T(HttpContext, "DetailsReport")</h2>
+    @if (Model.PageCount > 1)
+    {
+        <nav class="audit-list-pagination" aria-labelledby="time-report">
+            @if (Model.ReportPage > 1)
+            {
+                <a class="btn-secondary small" asp-page="/Admin/TimeTracking" asp-all-route-data="Model.ReportRoute(Model.ReportPage - 1)" asp-fragment="time-report">@TechSupportRagBot.Services.UiText.T(HttpContext, "Previous")</a>
+            }
+            <span>@string.Format(TechSupportRagBot.Services.UiText.T(HttpContext, "ListPage"), Model.ReportPage, Model.PageCount)</span>
+            @if (Model.ReportPage < Model.PageCount)
+            {
+                <a class="btn-secondary small" asp-page="/Admin/TimeTracking" asp-all-route-data="Model.ReportRoute(Model.ReportPage + 1)" asp-fragment="time-report">@TechSupportRagBot.Services.UiText.T(HttpContext, "Next")</a>
+            }
+        </nav>
+    }
     <div class="table-wrap">
-        <table>
+        <table class="time-report-table">
             <thead>
                 <tr>
                     <th>@TechSupportRagBot.Services.UiText.T(HttpContext, "Period")</th>
@@ -122,13 +136,13 @@
             @foreach (var row in Model.Rows)
             {
                 <tr class="@(row.OvertimeSeconds > 0 ? "overtime-row" : "")">
-                    <td>@row.Period</td>
-                    <td>@row.OperatorName</td>
-                    <td>@row.MachineModel</td>
-                    <td>@row.TicketCount</td>
-                    <td>@Model.FormatDuration(row.WorkSeconds)</td>
-                    <td>@Model.FormatDuration(row.OvertimeSeconds)</td>
-                    <td>@Model.FormatDuration(row.TotalSeconds)</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Period")">@row.Period</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Operator")">@row.OperatorName</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Model")">@row.MachineModel</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Tickets")">@row.TicketCount</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "WorkingTime")">@Model.FormatDuration(row.WorkSeconds)</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Overtime")">@Model.FormatDuration(row.OvertimeSeconds)</td>
+                    <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Total")">@Model.FormatDuration(row.TotalSeconds)</td>
                 </tr>
             }
             </tbody>

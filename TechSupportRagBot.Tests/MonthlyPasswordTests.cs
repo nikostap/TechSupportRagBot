@@ -148,6 +148,17 @@ public sealed class MonthlyPasswordTests
         {
             ClientId = client.Id, MachineId = machine.Id, AutoRenewSupportLicense = true
         });
+        var replacement = new License
+        {
+            ClientId = client.Id, MachineId = machine.Id, Key = "replacement-test",
+            ExpiresAt = DateTime.UtcNow.AddMonths(3)
+        };
+        db.Add(replacement);
+        await db.SaveChangesAsync();
+        await service.ProcessAsync();
+        Assert.Equal(originalExpiry, license.ExpiresAt);
+
+        db.Remove(replacement);
         await db.SaveChangesAsync();
         await service.ProcessAsync();
         Assert.True(license.ExpiresAt > DateTime.UtcNow.AddMonths(11));

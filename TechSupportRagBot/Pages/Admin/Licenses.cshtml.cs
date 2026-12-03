@@ -17,7 +17,6 @@ public class LicensesModel : PageModel
     private readonly LicenseMailService _mail;
     private readonly AccessProfileService _access;
     private readonly ILogger<LicensesModel> _logger;
-    private static readonly TimeZoneInfo MoscowTimeZone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow");
 
     public LicensesModel(ApplicationDbContext db, LicenseMailService mail, AccessProfileService access, ILogger<LicensesModel> logger)
     {
@@ -33,6 +32,11 @@ public class LicensesModel : PageModel
     [BindProperty]
     public DateTime? RenewalExpiresAt { get; set; }
 
+    [BindProperty(SupportsGet = true)]
+    public bool Archive { get; set; }
+
+    public DateTime Now { get; private set; }
+
     public List<License> Licenses { get; private set; } = new();
     public SelectList ClientOptions { get; private set; } = new(Array.Empty<object>());
     public SelectList MachineOptions { get; private set; } = new(Array.Empty<object>());
@@ -41,6 +45,7 @@ public class LicensesModel : PageModel
 
     public async Task<IActionResult> OnPostAsync()
     {
+        Archive = false;
         if (!ModelState.IsValid)
         {
             await LoadAsync();
@@ -55,10 +60,8 @@ public class LicensesModel : PageModel
             return Page();
         }
 
-        var exists = await _db.Licenses.AnyAsync(x =>
-            x.ClientId == Input.ClientId &&
-            x.MachineId == Input.MachineId &&
-            x.IsActive);
+        var exists = await _db.Licenses.Current(DateTime.UtcNow)
+            .AnyAsync(x => x.ClientId == Input.ClientId && x.MachineId == Input.MachineId);
 
         if (exists)
         {
@@ -74,13 +77,13 @@ public class LicensesModel : PageModel
             Key = LicenseKeyGenerator.Generate(),
             ExpiresAt = Input.ExpiresAt.HasValue
                 ? TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(Input.ExpiresAt.Value.Date.AddDays(1), DateTimeKind.Unspecified),
-                    TimeZoneInfo.FindSystemTimeZoneById("Europe/Moscow")).AddTicks(-1)
+                    LicenseLifecycle.Moscow).AddTicks(-1)
                 : null
         };
 
         _db.Licenses.Add(license);
         await _db.SaveChangesAsync();
-        return RedirectToPage();
+        return RedirectToPage(new { Archive });
     }
 
     public async Task<IActionResult> OnPostSendKeyAsync(int id)
@@ -101,7 +104,7 @@ public class LicensesModel : PageModel
             _logger.LogWarning(ex, "Could not send license key for license {LicenseId}.", id);
             TempData["LicenseMailStatus"] = UiText.T(HttpContext, "LicenseMailFailed");
         }
-        return RedirectToPage();
+        return RedirectToPage(new { Archive });
     }
 
     public async Task<IActionResult> OnPostRenewAsync(int id)
@@ -115,32 +118,37 @@ public class LicensesModel : PageModel
         if (license == null || !license.IsActive || !license.ExpiresAt.HasValue)
         {
             TempData["LicenseRenewStatus"] = UiText.T(HttpContext, "LicenseRenewUnavailable");
-            return RedirectToPage();
+            return RedirectToPage(new { Archive });
         }
 
-        var today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, MoscowTimeZone).Date;
-        var currentEnd = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(license.ExpiresAt.Value, DateTimeKind.Utc), MoscowTimeZone).Date;
+        var now = DateTime.UtcNow;
+        var today = LicenseLifecycle.MoscowDate(now);
+        var currentEnd = LicenseLifecycle.MoscowDate(license.ExpiresAt.Value);
         if (!RenewalExpiresAt.HasValue || RenewalExpiresAt.Value.Date <= today || RenewalExpiresAt.Value.Date <= currentEnd)
         {
             TempData["LicenseRenewStatus"] = UiText.T(HttpContext, "LicenseRenewInvalidDate");
-            return RedirectToPage();
+            return RedirectToPage(new { Archive });
+        }
+
+        if (!LicenseLifecycle.IsCurrent(license, now) && await _db.Licenses.Current(now)
+                .AnyAsync(x => x.Id != id && x.ClientId == license.ClientId && x.MachineId == license.MachineId,
+                    HttpContext.RequestAborted))
+        {
+            TempData["LicenseRenewStatus"] = UiText.T(HttpContext, "LicenseAlreadyActive");
+            return RedirectToPage(new { Archive });
         }
 
         license.ExpiresAt = TimeZoneInfo.ConvertTimeToUtc(
-            DateTime.SpecifyKind(RenewalExpiresAt.Value.Date.AddDays(1), DateTimeKind.Unspecified), MoscowTimeZone).AddTicks(-1);
+            DateTime.SpecifyKind(RenewalExpiresAt.Value.Date.AddDays(1), DateTimeKind.Unspecified), LicenseLifecycle.Moscow).AddTicks(-1);
         await _db.SaveChangesAsync(HttpContext.RequestAborted);
         TempData["LicenseRenewStatus"] = UiText.T(HttpContext, "LicenseRenewed");
         return RedirectToPage();
     }
 
-    public string ExpiryDate(DateTime? expiresAt) => expiresAt.HasValue
-        ? TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(expiresAt.Value, DateTimeKind.Utc), MoscowTimeZone).ToString("dd.MM.yyyy")
-        : UiText.T(HttpContext, "NoExpiry");
-
     public string RenewalMinDate(DateTime expiresAt)
     {
-        var today = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, MoscowTimeZone).Date;
-        var currentEnd = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(expiresAt, DateTimeKind.Utc), MoscowTimeZone).Date;
+        var today = LicenseLifecycle.MoscowDate(Now);
+        var currentEnd = LicenseLifecycle.MoscowDate(expiresAt);
         return (today > currentEnd ? today : currentEnd).AddDays(1).ToString("yyyy-MM-dd");
     }
 
@@ -153,17 +161,18 @@ public class LicensesModel : PageModel
             await _db.SaveChangesAsync();
         }
 
-        return RedirectToPage();
+        return RedirectToPage(new { Archive });
     }
 
     private async Task LoadAsync()
     {
-        Licenses = await _db.Licenses
-            .Include(x => x.Client)
-            .Include(x => x.Machine)
-            .OrderByDescending(x => x.CreatedAt)
-            .ToListAsync();
+        Now = DateTime.UtcNow;
+        var licenses = _db.Licenses.AsNoTracking().Include(x => x.Client).Include(x => x.Machine);
+        Licenses = await (Archive ? licenses.Archived(Now) : licenses.Current(Now))
+            .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            .ToListAsync(HttpContext.RequestAborted);
 
+        if (Archive) return;
         ClientOptions = new SelectList(await _db.Clients.OrderBy(x => x.Name).ToListAsync(), "Id", "Name");
         MachineOptions = new SelectList(await _db.Machines.OrderBy(x => x.Model).ThenBy(x => x.Name)
             .Select(x => new { x.Id, DisplayName = x.Model + " · " + x.Name + " · " + x.SerialNumber })

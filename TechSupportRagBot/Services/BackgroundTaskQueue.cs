@@ -11,9 +11,9 @@ public class BackgroundTaskQueue : IBackgroundTaskQueue
             FullMode = BoundedChannelFullMode.Wait
         });
 
-    public ValueTask QueueAsync(VideoProcessingTask task, CancellationToken cancellationToken = default)
+    public bool TryQueue(VideoProcessingTask task)
     {
-        return _queue.Writer.WriteAsync(task, cancellationToken);
+        return _queue.Writer.TryWrite(task);
     }
 
     public ValueTask<VideoProcessingTask> DequeueAsync(CancellationToken cancellationToken)

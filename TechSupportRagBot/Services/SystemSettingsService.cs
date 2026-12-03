@@ -34,23 +34,79 @@ public class SystemSettingsService
         return await GetValueAsync(SystemSettingKeys.RagChatProvider, _ragOptions.ChatProvider, cancellationToken);
     }
 
-    public async Task<string> GetEmbeddingProviderAsync(CancellationToken cancellationToken = default)
+    private Task<EmbeddingIndexSettings>? _embeddingIndex;
+    private const string ActiveEmbeddingIndexKey = "Rag.ActiveEmbeddingIndex";
+
+    public Task<EmbeddingIndexSettings> GetEmbeddingIndexAsync(CancellationToken cancellationToken = default) =>
+        _embeddingIndex ??= LoadEmbeddingIndexAsync(cancellationToken);
+
+    private async Task<EmbeddingIndexSettings> LoadEmbeddingIndexAsync(CancellationToken cancellationToken)
     {
-        return await GetValueAsync(SystemSettingKeys.RagEmbeddingProvider, _ragOptions.EmbeddingProvider, cancellationToken);
+        var raw = await GetValueAsync(ActiveEmbeddingIndexKey, "", cancellationToken);
+        if (!string.IsNullOrWhiteSpace(raw))
+            return JsonSerializer.Deserialize<EmbeddingIndexSettings>(raw)!;
+        var provider = await GetValueAsync(SystemSettingKeys.RagEmbeddingProvider, _ragOptions.EmbeddingProvider, cancellationToken);
+        var model = await GetValueAsync(SystemSettingKeys.OllamaEmbeddingModel, _ragOptions.EmbeddingModel, cancellationToken);
+        return new EmbeddingIndexSettings(provider, model, _ragOptions.CollectionName);
     }
 
-    public async Task<string> GetEmbeddingModelAsync(CancellationToken cancellationToken = default)
-    {
-        return await GetValueAsync(SystemSettingKeys.OllamaEmbeddingModel, _ragOptions.EmbeddingModel, cancellationToken);
-    }
+    public async Task<string> GetEmbeddingProviderAsync(CancellationToken cancellationToken = default) =>
+        (await GetEmbeddingIndexAsync(cancellationToken)).Provider;
 
-    public async Task SaveModelsAsync(string chatProvider, string embeddingProvider, string chatModel, string embeddingModel, CancellationToken cancellationToken = default)
+    public async Task<string> GetEmbeddingModelAsync(CancellationToken cancellationToken = default) =>
+        (await GetEmbeddingIndexAsync(cancellationToken)).Model;
+
+    public async Task SaveModelsAsync(string chatProvider, string chatModel, CancellationToken cancellationToken)
     {
         await SetValueAsync(SystemSettingKeys.RagChatProvider, NormalizeProvider(chatProvider), cancellationToken);
-        await SetValueAsync(SystemSettingKeys.RagEmbeddingProvider, NormalizeProvider(embeddingProvider), cancellationToken);
         await SetValueAsync(SystemSettingKeys.OllamaChatModel, chatModel, cancellationToken);
-        await SetValueAsync(SystemSettingKeys.OllamaEmbeddingModel, embeddingModel, cancellationToken);
         await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    internal async Task ActivateEmbeddingIndexAsync(EmbeddingIndexSettings index, CancellationToken cancellationToken)
+    {
+        index = index with { Provider = NormalizeProvider(index.Provider) };
+        await SetValueAsync(ActiveEmbeddingIndexKey, JsonSerializer.Serialize(index), cancellationToken);
+        await SetValueAsync(SystemSettingKeys.RagEmbeddingProvider, index.Provider, cancellationToken);
+        await SetValueAsync(SystemSettingKeys.OllamaEmbeddingModel, index.Model, cancellationToken);
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    internal void RefreshEmbeddingIndex() => _embeddingIndex = null;
+
+    private const string EmbeddingIndexRequestKey = "Rag.EmbeddingIndexRequest";
+
+    public async Task<EmbeddingIndexRequest?> GetEmbeddingIndexRequestAsync(CancellationToken cancellationToken)
+    {
+        var raw = await GetValueAsync(EmbeddingIndexRequestKey, "", cancellationToken);
+        return string.IsNullOrWhiteSpace(raw) ? null : JsonSerializer.Deserialize<EmbeddingIndexRequest>(raw);
+    }
+
+    public async Task RequestEmbeddingIndexAsync(string provider, string model, CancellationToken cancellationToken)
+    {
+        var current = await GetEmbeddingIndexAsync(cancellationToken);
+        var pending = await GetEmbeddingIndexRequestAsync(cancellationToken);
+        provider = NormalizeProvider(provider);
+        if (current.Provider == provider && current.Model == model)
+        {
+            if (pending == null) return;
+            await CompleteEmbeddingIndexRequestAsync(pending, success: true, cancellationToken);
+            return;
+        }
+        if (pending is { Failed: false } && pending.Provider == provider && pending.Model == model) return;
+        await SetValueAsync(EmbeddingIndexRequestKey,
+            JsonSerializer.Serialize(new EmbeddingIndexRequest(Guid.NewGuid(), provider, model)), cancellationToken);
+        await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    internal async Task<bool> CompleteEmbeddingIndexRequestAsync(EmbeddingIndexRequest request, bool success,
+        CancellationToken cancellationToken)
+    {
+        var before = JsonSerializer.Serialize(request);
+        var after = success ? "" : JsonSerializer.Serialize(request with { Failed = true });
+        return await _db.SystemSettings.Where(x => x.Key == EmbeddingIndexRequestKey && x.Value == before)
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.Value, after)
+                .SetProperty(x => x.UpdatedAt, DateTime.UtcNow), cancellationToken) == 1;
     }
 
     public async Task<int> GetUnreadEmailDelayMinutesAsync(CancellationToken cancellationToken = default)
@@ -255,3 +311,7 @@ public class SystemSettingsService
         setting.UpdatedAt = DateTime.UtcNow;
     }
 }
+
+public sealed record EmbeddingIndexSettings(string Provider, string Model, string Collection);
+
+public sealed record EmbeddingIndexRequest(Guid Id, string Provider, string Model, bool Failed = false);

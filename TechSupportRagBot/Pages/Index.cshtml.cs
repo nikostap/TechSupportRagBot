@@ -146,26 +146,20 @@ namespace TechSupportRagBot.Pages
                     User, _db.Tickets, HttpContext.RequestAborted);
                 OpenTicketCount = await visibleTickets.CountAsync(x => x.Status != TicketStatuses.Closed, HttpContext.RequestAborted);
                 WaitingForOperatorCount = await visibleTickets.CountAsync(x => x.Status == TicketStatuses.WaitingForOperator, HttpContext.RequestAborted);
-                AttentionTickets = await visibleTickets
-                    .Include(x => x.Machine)
-                    .Include(x => x.ClientUser)
-                    .Include(x => x.Messages)
-                        .ThenInclude(x => x.OperatorReads)
+                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+                var attention = await visibleTickets.AsNoTracking()
+                    .Include(x => x.Machine).Include(x => x.ClientUser)
                     .Where(x => x.Status != TicketStatuses.Closed)
                     .OrderByDescending(x => x.Status == TicketStatuses.WaitingForOperator)
                     .ThenByDescending(x => x.CreatedAt)
                     .Take(12)
+                    .Select(ticket => new { Ticket = ticket, Unread = ticket.Messages.Count(message =>
+                        message.AuthorUserId != currentUserId && !message.IsBotMessage
+                        && !message.OperatorReads.Any(read => read.OperatorUserId == currentUserId)) })
                     .ToListAsync(HttpContext.RequestAborted);
-
-                var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-                AttentionTicketGroups = BuildDashboardGroups(AttentionTickets.Select(ticket =>
-                    new DashboardTicketRow(
-                        ticket,
-                        ticket.Messages.Count(message =>
-                            message.AuthorUserId != currentUserId &&
-                            !message.IsBotMessage &&
-                            !message.OperatorReads.Any(read => read.OperatorUserId == currentUserId)),
-                        Url.Page("/Operator/Ticket", new { id = ticket.Id }) ?? $"/Operator/Ticket/{ticket.Id}")));
+                AttentionTickets = attention.Select(x => x.Ticket).ToList();
+                AttentionTicketGroups = BuildDashboardGroups(attention.Select(x => new DashboardTicketRow(
+                    x.Ticket, x.Unread, Url.Page("/Operator/Ticket", new { id = x.Ticket.Id }) ?? $"/Operator/Ticket/{x.Ticket.Id}")));
             }
         }
 
@@ -205,15 +199,14 @@ namespace TechSupportRagBot.Pages
                     !x.IsReadByClient,
                     HttpContext.RequestAborted);
 
-            RecentClientTickets = await _db.Tickets
-                .Include(x => x.Machine)
-                .Include(x => x.Messages)
-                    .ThenInclude(x => x.OperatorReads)
-                .Where(x => clientId != null && _db.Users.Any(user =>
-                    user.Id == x.ClientUserId && user.ClientId == clientId))
+            var recent = await _db.Tickets.AsNoTracking().Include(x => x.Machine)
+                .Where(x => clientId != null && x.ClientUser!.ClientId == clientId)
                 .OrderByDescending(x => x.CreatedAt)
                 .Take(12)
+                .Select(ticket => new { Ticket = ticket, Unread = ticket.Messages.Count(message =>
+                    message.AuthorUserId != userId && !message.IsReadByClient) })
                 .ToListAsync(HttpContext.RequestAborted);
+            RecentClientTickets = recent.Select(x => x.Ticket).ToList();
 
             ClientTicketsWithUnreadMessages = await _db.ChatMessages
                 .Include(x => x.Ticket)
@@ -225,11 +218,8 @@ namespace TechSupportRagBot.Pages
                 .Select(x => x.TicketId)
                 .ToHashSetAsync(HttpContext.RequestAborted);
 
-            RecentClientTicketGroups = BuildDashboardGroups(RecentClientTickets.Select(ticket =>
-                new DashboardTicketRow(
-                    ticket,
-                    ticket.Messages.Count(message => message.AuthorUserId != userId && !message.IsReadByClient),
-                    Url.Page("/Client/Ticket", new { id = ticket.Id }) ?? $"/Client/Ticket/{ticket.Id}")));
+            RecentClientTicketGroups = BuildDashboardGroups(recent.Select(x => new DashboardTicketRow(
+                x.Ticket, x.Unread, Url.Page("/Client/Ticket", new { id = x.Ticket.Id }) ?? $"/Client/Ticket/{x.Ticket.Id}")));
         }
 
         private async Task LoadOperatorMetricsAsync(string? userId)
@@ -239,27 +229,19 @@ namespace TechSupportRagBot.Pages
                 return;
             }
 
-            AssignedTickets = await _db.Tickets
-                .Include(x => x.Machine)
-                .Include(x => x.ClientUser)
-                .Include(x => x.OperatorAssignments)
-                .Include(x => x.Messages)
+            var assigned = await _db.Tickets.AsNoTracking().Include(x => x.Machine).Include(x => x.ClientUser)
                 .Where(x => x.Status != TicketStatuses.Closed)
                 .Where(x => x.OperatorUserId == userId || x.OperatorAssignments.Any(a => a.OperatorUserId == userId))
-                .OrderByDescending(x => x.Messages.Any(m => m.AuthorUserId != userId
-                    && !m.OperatorReads.Any(read => read.OperatorUserId == userId)))
-                .ThenByDescending(x => x.CreatedAt)
-                .Take(12)
-                .ToListAsync(HttpContext.RequestAborted);
+                .Select(ticket => new { Ticket = ticket, Unread = ticket.Messages.Count(message => message.AuthorUserId != userId
+                    && !message.OperatorReads.Any(read => read.OperatorUserId == userId)) })
+                .OrderByDescending(x => x.Unread > 0).ThenByDescending(x => x.Ticket.CreatedAt)
+                .Take(12).ToListAsync(HttpContext.RequestAborted);
+            AssignedTickets = assigned.Select(x => x.Ticket).ToList();
 
             AssignedTicketCount = AssignedTickets.Count;
             ShowOperatorArea = ShowOperatorArea || AssignedTicketCount > 0;
-            AssignedTicketGroups = BuildDashboardGroups(AssignedTickets.Select(ticket =>
-                new DashboardTicketRow(
-                    ticket,
-                    ticket.Messages.Count(message => message.AuthorUserId != userId
-                        && !message.OperatorReads.Any(read => read.OperatorUserId == userId)),
-                    Url.Page("/Operator/Ticket", new { id = ticket.Id }) ?? $"/Operator/Ticket/{ticket.Id}")));
+            AssignedTicketGroups = BuildDashboardGroups(assigned.Select(x => new DashboardTicketRow(
+                x.Ticket, x.Unread, Url.Page("/Operator/Ticket", new { id = x.Ticket.Id }) ?? $"/Operator/Ticket/{x.Ticket.Id}")));
         }
     }
 }

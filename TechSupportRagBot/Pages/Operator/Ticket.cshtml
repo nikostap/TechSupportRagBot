@@ -1,4 +1,4 @@
-﻿@page "{id:int}"
+@page "{id:int}"
 @model TechSupportRagBot.Pages.Operator.TicketModel
 @{
     ViewData["Title"] = Model.Ticket?.Title ?? TechSupportRagBot.Services.UiText.T(HttpContext, "Tickets");
@@ -33,6 +33,16 @@
         <form method="post" asp-page-handler="Assign" class="inline-form">
             <button class="btn-main" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "TakeToWork")</button>
         </form>
+    }
+
+    @if (TempData["MessageUploadFailed"] is true)
+    {
+        <p class="text-danger" role="alert">@TechSupportRagBot.Services.UiText.T(HttpContext, "UploadError")</p>
+    }
+
+    @if (Model.HasOlderMessages)
+    {
+        <button class="btn-secondary chat-history-button" type="button" data-older-messages>@TechSupportRagBot.Services.UiText.T(HttpContext, "LoadOlderMessages")</button>
     }
 
     <div class="chat-shell"
@@ -170,7 +180,7 @@
 }
 
 <div class="image-lightbox" id="imageLightbox" hidden>
-    <button class="image-lightbox-close" type="button" aria-label="Close">×</button>
+    <button class="image-lightbox-close" type="button" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "BotTestCloseImage")">×</button>
     <img alt="" />
 </div>
 

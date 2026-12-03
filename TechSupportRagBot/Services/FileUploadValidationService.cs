@@ -220,9 +220,10 @@ public sealed class FileUploadValidationService
                 detectEncodingFromByteOrderMarks: true,
                 leaveOpen: true);
             var buffer = new char[4096];
-            while (reader.Read(buffer, 0, buffer.Length) > 0)
+            int count;
+            while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
             {
-                if (buffer.Any(x => x == '\0'))
+                if (Array.IndexOf(buffer, '\0', 0, count) >= 0)
                 {
                     return false;
                 }

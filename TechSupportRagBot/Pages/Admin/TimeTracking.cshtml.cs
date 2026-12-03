@@ -47,6 +47,22 @@ public class TimeTrackingModel : PageModel
 
     public SelectList MachineModelOptions { get; private set; } = new(Array.Empty<object>());
 
+    private const int PageSize = 50;
+
+    [BindProperty(SupportsGet = true)]
+    public int ReportPage { get; set; } = 1;
+    public int PageCount { get; private set; }
+
+    public Dictionary<string, string> ReportRoute(int page) => new()
+    {
+        ["reportPage"] = page.ToString(),
+        ["dateFrom"] = DateFrom?.ToString("yyyy-MM-dd") ?? "",
+        ["dateTo"] = DateTo?.ToString("yyyy-MM-dd") ?? "",
+        ["period"] = Period,
+        ["operatorId"] = OperatorId ?? "",
+        ["machineModel"] = MachineModel ?? ""
+    };
+
     public List<TimeReportRow> Rows { get; private set; } = new();
 
     public List<ChartRow> OperatorChart { get; private set; } = new();
@@ -81,7 +97,6 @@ public class TimeTrackingModel : PageModel
             .AsNoTracking()
             .Include(x => x.OperatorUser)
             .Include(x => x.Machine)
-            .Include(x => x.Ticket)
             .Where(x => x.EndedAt > fromUtc && x.StartedAt < toUtc);
 
         if (!string.IsNullOrWhiteSpace(OperatorId))
@@ -94,11 +109,11 @@ public class TimeTrackingModel : PageModel
             query = query.Where(x => x.MachineModel == MachineModel || (x.Machine != null && x.Machine.Model == MachineModel));
         }
 
-        var entries = await query.ToListAsync();
+        var entries = await query.ToListAsync(HttpContext.RequestAborted);
         TotalWorkSeconds = entries.Sum(x => x.WorkSeconds);
         TotalOvertimeSeconds = entries.Sum(x => x.OvertimeSeconds);
 
-        Rows = entries
+        var reportRows = entries
             .GroupBy(x => new
             {
                 Period = PeriodKey(x.StartedAt),
@@ -117,6 +132,10 @@ public class TimeTrackingModel : PageModel
             .ThenBy(x => x.OperatorName)
             .ThenBy(x => x.MachineModel)
             .ToList();
+
+        PageCount = Math.Max(1, (reportRows.Count + PageSize - 1) / PageSize);
+        ReportPage = Math.Clamp(ReportPage, 1, PageCount);
+        Rows = reportRows.Skip((ReportPage - 1) * PageSize).Take(PageSize).ToList();
 
         OperatorChart = entries
             .GroupBy(x => !string.IsNullOrWhiteSpace(x.OperatorName) ? x.OperatorName : x.OperatorUser == null ? x.OperatorUserId ?? TechSupportRagBot.Services.UiText.T(HttpContext, "DeletedEmployee") : x.OperatorUser.FullName ?? x.OperatorUser.UserName ?? x.OperatorUserId ?? TechSupportRagBot.Services.UiText.T(HttpContext, "DeletedEmployee"))

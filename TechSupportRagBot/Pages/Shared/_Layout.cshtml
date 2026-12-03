@@ -79,6 +79,19 @@
         </form>
     }
 
+    <dialog id="delete-confirm" class="delete-confirm-card" aria-labelledby="delete-confirm-title"
+            aria-describedby="delete-confirm-description" data-message="@TechSupportRagBot.Services.UiText.T(Context, "ConfirmDeleteBody")">
+        <div class="delete-confirm-icon" aria-hidden="true">×</div>
+        <div>
+            <h2 id="delete-confirm-title">@TechSupportRagBot.Services.UiText.T(Context, "ConfirmDeleteTitle")</h2>
+            <p id="delete-confirm-description"></p>
+        </div>
+        <div class="delete-confirm-actions">
+            <button type="button" class="btn-secondary" data-delete-cancel autofocus>@TechSupportRagBot.Services.UiText.T(Context, "Cancel")</button>
+            <button type="button" class="btn-danger" data-delete-submit>@TechSupportRagBot.Services.UiText.T(Context, "Delete")</button>
+        </div>
+    </dialog>
+
     <script src="/lib/jquery/dist/jquery.min.js"></script>
     <script src="/lib/bootstrap/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@@microsoft/signalr@8.0.7/dist/browser/signalr.min.js"></script>
@@ -87,6 +100,7 @@
     <script src="/js/dispatch.js" asp-append-version="true"></script>
     <script src="/js/theme.js" asp-append-version="true"></script>
     <script src="/js/focus-lists.js" asp-append-version="true"></script>
+    <script src="/js/qa-batches.js" asp-append-version="true"></script>
     <script src="/js/cookie-consent.js" asp-append-version="true"></script>
     <script src="/js/push.js" asp-append-version="true"></script>
 

@@ -67,7 +67,7 @@
                 <div class="company-user-actions">
                     @if (user.Id != Model.CurrentUserId)
                     {
-                        <form method="post" asp-page-handler="Delete" asp-route-id="@user.Id" class="row-action">
+                        <form method="post" asp-page-handler="Delete" asp-route-id="@user.Id" class="row-action" data-confirm-delete>
                             <button class="btn-danger small" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeactivateUser")</button>
                         </form>
                     }

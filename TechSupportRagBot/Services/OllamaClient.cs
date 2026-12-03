@@ -66,21 +66,26 @@ public class OllamaClient
 
     public async Task<float[]?> EmbedAsync(string text, CancellationToken cancellationToken = default, string usageCategory = ApiUsageCategories.Other)
     {
-        var embeddingProvider = await _settings.GetEmbeddingProviderAsync(cancellationToken);
+        var index = await _settings.GetEmbeddingIndexAsync(cancellationToken);
+        return await EmbedForModelAsync(text, index.Provider, index.Model, cancellationToken, usageCategory);
+    }
 
+    internal async Task<float[]?> EmbedForModelAsync(string text, string embeddingProvider, string embeddingModel,
+        CancellationToken cancellationToken, string usageCategory)
+    {
         if (embeddingProvider.Equals("OpenAI", StringComparison.OrdinalIgnoreCase))
         {
-            return await EmbedOpenAiAsync(text, cancellationToken, usageCategory);
+            return await EmbedOpenAiAsync(text, embeddingModel, cancellationToken, usageCategory);
         }
 
         if (embeddingProvider.Equals("Qwen", StringComparison.OrdinalIgnoreCase))
         {
-            return await EmbedQwenAsync(text, cancellationToken, usageCategory);
+            return await EmbedQwenAsync(text, embeddingModel, cancellationToken, usageCategory);
         }
 
         if (embeddingProvider.Equals("AiTunnel", StringComparison.OrdinalIgnoreCase))
         {
-            return await EmbedAiTunnelAsync(text, cancellationToken, usageCategory);
+            return await EmbedAiTunnelAsync(text, embeddingModel, cancellationToken, usageCategory);
         }
 
         if (embeddingProvider.Equals("DeepSeek", StringComparison.OrdinalIgnoreCase))
@@ -90,7 +95,6 @@ public class OllamaClient
 
         try
         {
-            var embeddingModel = await _settings.GetEmbeddingModelAsync(cancellationToken);
             var response = await _httpClient.PostAsJsonAsync(
                 $"{_options.OllamaBaseUrl.TrimEnd('/')}/api/embed",
                 new { model = embeddingModel, input = text, keep_alive = "1m" },
@@ -299,7 +303,7 @@ public class OllamaClient
         }
     }
 
-    private async Task<float[]?> EmbedOpenAiAsync(string text, CancellationToken cancellationToken, string usageCategory)
+    private async Task<float[]?> EmbedOpenAiAsync(string text, string embeddingModel, CancellationToken cancellationToken, string usageCategory)
     {
         if (string.IsNullOrWhiteSpace(_openAiOptions.ApiKey))
         {
@@ -308,7 +312,6 @@ public class OllamaClient
 
         try
         {
-            var embeddingModel = await _settings.GetEmbeddingModelAsync(cancellationToken);
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{_openAiOptions.BaseUrl.TrimEnd('/')}/embeddings");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _openAiOptions.ApiKey);
             request.Content = JsonContent.Create(new
@@ -333,7 +336,7 @@ public class OllamaClient
         }
     }
 
-    private async Task<float[]?> EmbedQwenAsync(string text, CancellationToken cancellationToken, string usageCategory)
+    private async Task<float[]?> EmbedQwenAsync(string text, string embeddingModel, CancellationToken cancellationToken, string usageCategory)
     {
         if (string.IsNullOrWhiteSpace(_qwenOptions.ApiKey))
         {
@@ -343,7 +346,6 @@ public class OllamaClient
 
         try
         {
-            var embeddingModel = await _settings.GetEmbeddingModelAsync(cancellationToken);
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{_qwenOptions.BaseUrl.TrimEnd('/')}/embeddings");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _qwenOptions.ApiKey);
             request.Content = JsonContent.Create(new
@@ -387,7 +389,7 @@ public class OllamaClient
         }
     }
 
-    private async Task<float[]?> EmbedAiTunnelAsync(string text, CancellationToken cancellationToken, string usageCategory)
+    private async Task<float[]?> EmbedAiTunnelAsync(string text, string embeddingModel, CancellationToken cancellationToken, string usageCategory)
     {
         if (string.IsNullOrWhiteSpace(_aiTunnelOptions.ApiKey))
         {
@@ -397,7 +399,6 @@ public class OllamaClient
 
         try
         {
-            var embeddingModel = await _settings.GetEmbeddingModelAsync(cancellationToken);
             using var request = new HttpRequestMessage(HttpMethod.Post, $"{_aiTunnelOptions.BaseUrl.TrimEnd('/')}/embeddings");
             request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _aiTunnelOptions.ApiKey);
             request.Content = JsonContent.Create(new

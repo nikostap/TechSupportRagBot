@@ -17,19 +17,22 @@ public class TicketsModel : PageModel
     private readonly TicketDeletionService _ticketDeletion;
     private readonly AccessProfileService _access;
     private readonly ChatTicketAccessService _ticketAccess;
+    private readonly TicketWritingService _writing;
 
     public TicketsModel(
         ApplicationDbContext db,
         UserManager<ApplicationUser> userManager,
         TicketDeletionService ticketDeletion,
         AccessProfileService access,
-        ChatTicketAccessService ticketAccess)
+        ChatTicketAccessService ticketAccess,
+        TicketWritingService writing)
     {
         _db = db;
         _userManager = userManager;
         _ticketDeletion = ticketDeletion;
         _access = access;
         _ticketAccess = ticketAccess;
+        _writing = writing;
     }
 
     [BindProperty]
@@ -38,7 +41,28 @@ public class TicketsModel : PageModel
     [BindProperty(SupportsGet = true)]
     public string? StatusFilter { get; set; }
 
-    public List<Ticket> Tickets { get; private set; } = new();
+    private const int PageSize = 50;
+
+    [BindProperty(SupportsGet = true)]
+    public string? ClientKey { get; set; }
+    [BindProperty(SupportsGet = true)]
+    public int? MachineId { get; set; }
+    [BindProperty(SupportsGet = true)]
+    public int TicketPage { get; set; } = 1;
+
+    public ClientTicketGroup? SelectedClient { get; private set; }
+    public List<MachineOption> Machines { get; private set; } = new();
+    public List<MachineTicketGroup> VisibleMachines { get; private set; } = new();
+    public int PageCount { get; private set; }
+    public int TotalTicketCount { get; private set; }
+
+    public Dictionary<string, string> TicketRoute(int? page = null) => new()
+    {
+        ["clientKey"] = ClientKey ?? "",
+        ["statusFilter"] = StatusFilter ?? "",
+        ["machineId"] = MachineId?.ToString() ?? "",
+        ["ticketPage"] = (page ?? TicketPage).ToString()
+    };
     public List<ClientTicketGroup> ClientGroups { get; private set; } = new();
     public int TotalUnreadCount { get; private set; }
 
@@ -62,30 +86,12 @@ public class TicketsModel : PageModel
 
         if (string.IsNullOrWhiteSpace(OperatorId))
         {
-            return RedirectToPage();
+            return RedirectToPage(TicketRoute());
         }
 
-        var ticket = await _db.Tickets
-            .Include(x => x.OperatorAssignments)
-            .FirstOrDefaultAsync(x => x.Id == id);
+        await _writing.AssignAsync(id, OperatorId, takeToWork: false, HttpContext.RequestAborted);
 
-        if (ticket != null && !ticket.OperatorAssignments.Any(x => x.OperatorUserId == OperatorId))
-        {
-            _db.TicketOperatorAssignments.Add(new TicketOperatorAssignment
-            {
-                TicketId = id,
-                OperatorUserId = OperatorId
-            });
-
-            if (ticket.Status != TicketStatuses.Closed)
-            {
-                ticket.Status = TicketStatuses.WaitingForOperator;
-            }
-
-            await _db.SaveChangesAsync();
-        }
-
-        return RedirectToPage();
+        return RedirectToPage(TicketRoute());
     }
 
     public async Task<IActionResult> OnPostRemoveOperatorAsync(int id, string operatorId)
@@ -109,7 +115,7 @@ public class TicketsModel : PageModel
             await _db.SaveChangesAsync();
         }
 
-        return RedirectToPage();
+        return RedirectToPage(TicketRoute());
     }
 
     public async Task<IActionResult> OnPostDeleteAsync(int id)
@@ -125,7 +131,7 @@ public class TicketsModel : PageModel
         }
 
         await _ticketDeletion.DeleteTicketAsync(id);
-        return RedirectToPage();
+        return RedirectToPage(TicketRoute());
     }
 
     private async Task LoadAsync()
@@ -133,68 +139,82 @@ public class TicketsModel : PageModel
         CanAssignOperatorsToTickets = await _access.IsAllowedAsync(User, "AssignOperatorsToTickets", HttpContext.RequestAborted);
         CanDeleteTickets = await _access.IsAllowedAsync(User, "DeleteTickets", HttpContext.RequestAborted);
 
-        var ticketsQuery = await _ticketAccess.ScopeTicketsAsync(User, _db.Tickets
-            .Include(x => x.Machine)
-            .Include(x => x.ClientUser)
-                .ThenInclude(x => x!.Client)
-            .Include(x => x.OperatorUser)
-            .Include(x => x.Messages)
-                .ThenInclude(x => x.OperatorReads)
-            .Include(x => x.ResolvedAnswers)
-            .Include(x => x.OperatorAssignments)
-                .ThenInclude(x => x.OperatorUser)
-            .AsQueryable(), HttpContext.RequestAborted);
-
+        var cancellationToken = HttpContext.RequestAborted;
+        var ticketsQuery = await _ticketAccess.ScopeTicketsAsync(User, _db.Tickets.AsNoTracking(), cancellationToken);
         if (!string.IsNullOrWhiteSpace(StatusFilter))
         {
             ticketsQuery = ticketsQuery.Where(x => x.Status == StatusFilter);
         }
 
-        Tickets = await ticketsQuery
-            .OrderByDescending(x => x.CreatedAt)
-            .ToListAsync();
-
         var currentUserId = _userManager.GetUserId(User);
-        var rows = Tickets
-            .Select(ticket => new TicketRow(
-                ticket,
-                string.IsNullOrWhiteSpace(currentUserId)
-                    ? 0
-                    : ticket.Messages.Count(x =>
-                        x.AuthorUserId != currentUserId &&
-                        !x.IsBotMessage &&
-                        !x.OperatorReads.Any(read => read.OperatorUserId == currentUserId))))
+        var defaultClientName = UiText.T(HttpContext, "Client");
+        var grouped = await ticketsQuery
+            .Select(ticket => new
+            {
+                ClientId = ticket.ClientUser!.ClientId,
+                Name = ticket.ClientUser!.Client!.Name ?? ticket.ClientUser.FullName ?? ticket.ClientUser.UserName ?? defaultClientName,
+                Unread = ticket.Messages.Count(message => currentUserId != null && message.AuthorUserId != currentUserId
+                    && !message.IsBotMessage && !message.OperatorReads.Any(read => read.OperatorUserId == currentUserId))
+            })
+            .GroupBy(x => new { x.ClientId, x.Name })
+            .Select(group => new { group.Key.ClientId, group.Key.Name, Count = group.Count(), Unread = group.Sum(x => x.Unread) })
+            .OrderBy(x => x.Name).ThenBy(x => x.ClientId)
+            .ToListAsync(cancellationToken);
+
+        ClientGroups = grouped.Select(x => new ClientTicketGroup(x.ClientId?.ToString() ?? "user:" + x.Name,
+            x.ClientId, x.Name, x.Count, x.Unread)).ToList();
+        TotalTicketCount = ClientGroups.Sum(x => x.TicketCount);
+        TotalUnreadCount = ClientGroups.Sum(x => x.UnreadCount);
+        SelectedClient = ClientGroups.Find(x => x.Key == ClientKey) ?? ClientGroups.FirstOrDefault();
+        if (SelectedClient is not { } selected)
+        {
+            return;
+        }
+
+        ClientKey = selected.Key;
+        var clientTickets = selected.ClientId is { } clientId
+            ? ticketsQuery.Where(x => x.ClientUser!.ClientId == clientId)
+            : ticketsQuery.Where(x => x.ClientUser!.ClientId == null
+                && (x.ClientUser.FullName ?? x.ClientUser.UserName ?? defaultClientName) == selected.ClientName);
+
+        var defaultMachineName = UiText.T(HttpContext, "Machine");
+        var machines = await clientTickets
+            .Select(x => new { Id = x.MachineId, Name = x.Machine!.Name ?? defaultMachineName, x.Machine.SerialNumber })
+            .Distinct().OrderBy(x => x.Name).ThenBy(x => x.Id)
+            .ToListAsync(cancellationToken);
+        Machines = machines.Select(x => new MachineOption(x.Id, x.Name, x.SerialNumber)).ToList();
+        if (MachineId is { } machineId && Machines.Exists(x => x.Id == machineId))
+        {
+            clientTickets = clientTickets.Where(x => x.MachineId == machineId);
+        }
+        else
+        {
+            MachineId = null;
+        }
+
+        var count = MachineId.HasValue ? await clientTickets.CountAsync(cancellationToken) : selected.TicketCount;
+        PageCount = Math.Max(1, (count + PageSize - 1) / PageSize);
+        TicketPage = Math.Clamp(TicketPage, 1, PageCount);
+        var rows = await clientTickets.AsSplitQuery()
+            .Include(x => x.Machine)
+            .Include(x => x.ClientUser)
+            .Include(x => x.ResolvedAnswers)
+            .Include(x => x.OperatorAssignments).ThenInclude(x => x.OperatorUser)
+            .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            .Skip((TicketPage - 1) * PageSize).Take(PageSize)
+            .Select(ticket => new TicketRow(ticket, ticket.Messages.Count(message => currentUserId != null
+                && message.AuthorUserId != currentUserId && !message.IsBotMessage
+                && !message.OperatorReads.Any(read => read.OperatorUserId == currentUserId))))
+            .ToListAsync(cancellationToken);
+        VisibleMachines = rows.GroupBy(x => new { x.Ticket.MachineId, Name = x.Ticket.Machine?.Name ?? defaultMachineName })
+            .OrderBy(x => x.Key.Name)
+            .Select(x => new MachineTicketGroup(x.Key.Name, x.ToList()))
             .ToList();
 
-        TotalUnreadCount = rows.Sum(x => x.UnreadCount);
-        ClientGroups = rows
-            .GroupBy(x => new
-            {
-                x.Ticket.ClientUser?.ClientId,
-                Name = x.Ticket.ClientUser?.Client?.Name
-                    ?? x.Ticket.ClientUser?.FullName
-                    ?? x.Ticket.ClientUser?.UserName
-                    ?? UiText.T(HttpContext, "Client")
-            })
-            .OrderBy(x => x.Key.Name)
-            .Select(clientGroup => new ClientTicketGroup(
-                clientGroup.Key.ClientId?.ToString() ?? clientGroup.Key.Name,
-                clientGroup.Key.Name,
-                clientGroup.Sum(x => x.UnreadCount),
-                clientGroup
-                    .GroupBy(x => new
-                    {
-                        x.Ticket.MachineId,
-                        Name = x.Ticket.Machine?.Name ?? UiText.T(HttpContext, "Machine")
-                    })
-                    .OrderBy(x => x.Key.Name)
-                    .Select(machineGroup => new MachineTicketGroup(
-                        machineGroup.Key.MachineId.ToString(),
-                        machineGroup.Key.Name,
-                        machineGroup.Sum(x => x.UnreadCount),
-                        machineGroup.OrderByDescending(x => x.Ticket.CreatedAt).ToList()))
-                    .ToList()))
-            .ToList();
+        if (!CanAssignOperatorsToTickets)
+        {
+            return;
+        }
 
         var roleOperators = await _userManager.GetUsersInRoleAsync("Operator");
         var profileOperators = await _db.Users
@@ -212,9 +232,7 @@ public class TicketsModel : PageModel
 
     public sealed record OperatorOption(string Id, string Name);
     public sealed record TicketRow(Ticket Ticket, int UnreadCount);
-    public sealed record MachineTicketGroup(string Key, string MachineName, int UnreadCount, List<TicketRow> Rows);
-    public sealed record ClientTicketGroup(string Key, string ClientName, int UnreadCount, List<MachineTicketGroup> Machines)
-    {
-        public int TicketCount => Machines.Sum(x => x.Rows.Count);
-    }
+    public sealed record MachineOption(int Id, string Name, string? SerialNumber);
+    public sealed record MachineTicketGroup(string MachineName, List<TicketRow> Rows);
+    public sealed record ClientTicketGroup(string Key, int? ClientId, string ClientName, int TicketCount, int UnreadCount);
 }

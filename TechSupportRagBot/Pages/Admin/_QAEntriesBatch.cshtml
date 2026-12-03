@@ -1,0 +1,49 @@
+@model TechSupportRagBot.Pages.Admin.QAModel
+@{
+    string GroupSerial(string value) => value.Length == 0 ? TechSupportRagBot.Services.UiText.T(Context, "NotSpecified") : value;
+    string GroupModel(string value) => value.Length == 0 ? TechSupportRagBot.Services.UiText.T(Context, "QAWithoutGroup") : value;
+}
+<div data-qa-batch data-qa-flat="@(Model.SelectedGroup != null ? "true" : null)" data-next-url="@(Model.HasMoreEntries ? Url.Page("/Admin/QA", "ListBatch", Model.ListRoute(Model.ListPage + 1)) : null)">
+    @if (Model.SelectedGroup != null)
+    {
+        @foreach (var entry in Model.Entries)
+        {
+            <partial name="_QACard" model="(Model, entry)" />
+        }
+    }
+    else
+    {
+        @foreach (var modelGroup in Model.Entries
+            .GroupBy(entry => (entry.MachineModel ?? "").Trim())
+            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            <details class="qa-model-group" data-model-group data-model="@modelGroup.Key" data-keep-open open>
+                <summary class="qa-group-summary qa-model-summary">
+                    <input class="qa-select-group qa-select-model" type="checkbox" aria-label="@TechSupportRagBot.Services.UiText.T(Context, "SelectAllModelQA") @GroupModel(modelGroup.Key)" onclick="event.stopPropagation()" />
+                    <strong>@TechSupportRagBot.Services.UiText.T(Context, "Model"): @GroupModel(modelGroup.Key)</strong>
+                    <span data-qa-group-count>@modelGroup.Count() QA</span>
+                </summary>
+                <div class="qa-model-group-body">
+                    @foreach (var serialGroup in modelGroup
+                        .GroupBy(entry => (entry.SerialNumber ?? "").Trim())
+                        .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+                    {
+                        <details class="qa-serial-group" data-serial-group data-serial="@serialGroup.Key" data-keep-open open>
+                            <summary class="qa-group-summary qa-serial-summary">
+                                <input class="qa-select-group qa-select-serial" type="checkbox" aria-label="@TechSupportRagBot.Services.UiText.T(Context, "SelectAllSerialQA") @GroupSerial(serialGroup.Key)" onclick="event.stopPropagation()" />
+                                <strong>@TechSupportRagBot.Services.UiText.T(Context, "SerialNumberRangeShort"): @GroupSerial(serialGroup.Key)</strong>
+                                <span data-qa-group-count>@serialGroup.Count() QA</span>
+                            </summary>
+                            <div class="qa-group-entries">
+                                @foreach (var entry in serialGroup)
+                                {
+                                    <partial name="_QACard" model="(Model, entry)" />
+                                }
+                            </div>
+                        </details>
+                    }
+                </div>
+            </details>
+        }
+    }
+</div>

@@ -1,7 +1,10 @@
-﻿@page
+@page
 @model TechSupportRagBot.Pages.Admin.QAModel
 @{
     ViewData["Title"] = "QA";
+    string Text(string key) => TechSupportRagBot.Services.UiText.T(HttpContext, key);
+    string GroupModel(string value) => value.Length == 0 ? Text("QAWithoutGroup") : value;
+    string GroupSerial(string value) => value.Length == 0 ? Text("UnspecifiedMale") : value;
 }
 
 <section class="page-head">
@@ -106,7 +109,7 @@
                             <a href="@FileUrl(media)" target="_blank" rel="noopener">@media.OriginalFileName</a>
                         }
                         <span>@media.OriginalFileName</span>
-                        <button class="btn-danger small" type="submit" asp-page-handler="DeleteAttachment" asp-route-id="@Model.EditId" asp-route-attachmentId="@media.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteFile")</button>
+                        <button class="btn-danger small" type="submit" asp-page-handler="DeleteAttachment" asp-route-id="@Model.EditId" asp-route-attachmentId="@media.Id" data-confirm-delete>@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteFile")</button>
                     </article>
                 }
             </div>
@@ -120,7 +123,7 @@
     </form>
 }
 
-<details class="panel qa-tools">
+<details class="panel qa-tools" open="@(HttpContext.Request.Method == "POST")">
     <summary>@TechSupportRagBot.Services.UiText.T(HttpContext, "QACreateImportTools")</summary>
 <div class="knowledge-layout">
     <form method="post" enctype="multipart/form-data" class="panel qa-editor">
@@ -279,6 +282,7 @@
     <div class="section-bar">
         <h2>@TechSupportRagBot.Services.UiText.T(HttpContext, "QAEntries")</h2>
         <form method="get" class="qa-search-filter">
+            <input type="hidden" name="GroupKey" value="@Model.GroupKey" />
             <input type="hidden" asp-for="ScopeFilter" />
             <div class="qa-filter-search-row">
                 <input asp-for="SearchQuery" type="search" placeholder="@TechSupportRagBot.Services.UiText.T(HttpContext, "QASearchPlaceholder")" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "QASearchLabel")" />
@@ -327,6 +331,8 @@
     </div>
 
     <form method="post" asp-page-handler="Bulk" id="qa-bulk-form" class="qa-bulk-bar">
+        <input type="hidden" name="GroupKey" value="@Model.GroupKey" />
+        <input type="hidden" name="ListPage" value="@Model.ListPage" />
         <input type="hidden" asp-for="ScopeFilter" />
         <input type="hidden" asp-for="StatusFilter" />
         <input type="hidden" asp-for="MachineFilter" />
@@ -334,136 +340,49 @@
         <input type="hidden" asp-for="SearchQuery" />
         <input type="hidden" asp-for="SearchMode" />
         <input type="hidden" asp-for="SortOrder" />
-        <label><input type="checkbox" id="qa-select-all" /> @TechSupportRagBot.Services.UiText.T(HttpContext, "SelectAllOnPage")</label>
+        <label><input type="checkbox" id="qa-select-all" /> @TechSupportRagBot.Services.UiText.T(HttpContext, "QASelectAllLoaded")</label>
         <span id="qa-selected-count">@TechSupportRagBot.Services.UiText.T(HttpContext, "SelectedCount") 0</span>
         <button class="btn-secondary small" name="bulkAction" value="verify" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "VerifySelected")</button>
-        <button class="btn-danger small" name="bulkAction" value="delete" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteSelected")</button>
+        <button class="btn-danger small" name="bulkAction" value="delete" data-confirm-delete type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteSelected")</button>
     </form>
 
-    <div class="qa-list" id="qa-entry-list">
-        @foreach (var modelGroup in Model.Entries
-            .GroupBy(entry => string.IsNullOrWhiteSpace(entry.MachineModel) ? string.Empty : entry.MachineModel!)
-            .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            <details class="qa-model-group" data-model-group data-model="@modelGroup.Key">
-                <summary class="qa-group-summary qa-model-summary">
-                    <input class="qa-select-group qa-select-model" type="checkbox" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "SelectAllModelQA") @Display(modelGroup.Key)" onclick="event.stopPropagation()" />
-                    <strong>@TechSupportRagBot.Services.UiText.T(HttpContext, "Model"): @Display(modelGroup.Key)</strong>
-                    <span>QA: @modelGroup.Count()</span>
-                </summary>
-                <div class="qa-model-group-body">
-                    @foreach (var serialGroup in modelGroup
-                        .GroupBy(entry => string.IsNullOrWhiteSpace(entry.SerialNumber) ? string.Empty : entry.SerialNumber!)
-                        .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+    <div class="focus-list-workspace qa-workspace">
+        <nav class="focus-list-nav qa-group-nav" aria-label="@Text("ModelsAndSerials")" data-group-filter="always"
+             data-filter-label="@Text("FilterGroups")" data-filter-empty="@Text("NoMatchingGroups")">
+            <div class="focus-list-nav-heading">@Text("ModelsAndSerials")</div>
+            <a class="focus-list-button" asp-page="/Admin/QA" asp-all-route-data="@(Model.ListRoute(1, "all"))"
+               asp-fragment="qa-entries-section" data-qa-group-key="all" aria-current="@(Model.GroupKey == "all" ? "true" : null)">@Text("QAAllGroups")</a>
+            @foreach (var group in Model.Groups.GroupBy(group => group.Model).OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                <details class="qa-nav-model" data-group-container data-keep-open open="@(Model.SelectedGroup?.Model == group.Key)">
+                    <summary class="focus-list-nav-group">
+                        @GroupModel(group.Key) <span class="focus-list-count">@group.Sum(item => item.Count)</span>
+                    </summary>
+                    @foreach (var item in group.OrderBy(item => item.Serial, StringComparer.OrdinalIgnoreCase))
                     {
-                        <details class="qa-serial-group" data-serial-group data-serial="@serialGroup.Key">
-                            <summary class="qa-group-summary qa-serial-summary">
-                                <input class="qa-select-group qa-select-serial" type="checkbox" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "SelectAllSerialQA") @Display(serialGroup.Key)" onclick="event.stopPropagation()" />
-                                <strong>@TechSupportRagBot.Services.UiText.T(HttpContext, "SerialNumberRangeShort"): @Display(serialGroup.Key)</strong>
-                                <span>QA: @serialGroup.Count()</span>
-                            </summary>
-                            <div class="qa-group-entries">
-                                @foreach (var entry in serialGroup)
-                                {
-            <details class="qa-card qa-compact-card" data-updated="@entry.UpdatedAt.Ticks" data-question="@entry.Question" data-status="@entry.Status" data-model="@entry.MachineModel" data-serial="@entry.SerialNumber">
-                <summary class="qa-card-summary" title="@entry.Question">
-                    <input class="qa-select-entry" type="checkbox" name="SelectedIds" value="@entry.Id" form="qa-bulk-form" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "SelectQA")" onclick="event.stopPropagation()" />
-                    <span class="qa-summary-main">
-                        <select form="qa-status-form-@entry.Id" name="status" class="qa-quick-status-select" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Status")" onchange="this.form.requestSubmit()" onclick="event.stopPropagation()">
-                            @foreach (var status in Model.Statuses)
-                            {
-                                <option value="@status" selected="@(status == entry.Status)">@TechSupportRagBot.Services.UiText.T(HttpContext, $"QAStatus{status}")</option>
-                            }
-                        </select>
-                        <strong>@entry.Question</strong>
-                    </span>
-                    <span class="qa-summary-meta">
-                        @if (entry.Attachments.Count > 0)
-                        {
-                            <span>@TechSupportRagBot.Services.UiText.T(HttpContext, "MediaForAnswer") · @entry.Attachments.Count</span>
-                        }
-                        <time>@entry.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</time>
-                    </span>
-                </summary>
-                <form id="qa-status-form-@entry.Id" method="post" asp-page-handler="SetStatus" asp-route-id="@entry.Id" class="qa-quick-status-form">
-                    <input type="hidden" name="StatusFilter" value="@Model.StatusFilter" />
-                    <input type="hidden" name="MachineFilter" value="@Model.MachineFilter" />
-                    <input type="hidden" name="SerialFilter" value="@Model.SerialFilter" />
-                    <input type="hidden" name="SearchQuery" value="@Model.SearchQuery" />
-                    <input type="hidden" name="SearchMode" value="@Model.SearchMode" />
-                    <input type="hidden" name="SortOrder" value="@Model.SortOrder" />
-                </form>
-                <div class="qa-card-body">
-                    <div class="qa-answer">@entry.Answer</div>
-                    <dl class="qa-meta">
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "Category")</dt><dd>@Display(entry.Category)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "Model")</dt><dd>@Display(entry.MachineModel)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "SerialNumberRangeShort")</dt><dd>@Display(entry.SerialNumber)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "Node")</dt><dd>@Display(entry.NodeName)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "ProblemType")</dt><dd>@Display(entry.ProblemType)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "Keywords")</dt><dd>@Display(entry.Keywords)</dd></div>
-                        <div><dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "Source")</dt><dd>@entry.Source</dd></div>
-                    </dl>
-                    @if (!string.IsNullOrWhiteSpace(entry.AlternativeQuestions))
-                    {
-                        <details class="qa-details">
-                            <summary>@TechSupportRagBot.Services.UiText.T(HttpContext, "AlternativeQuestions")</summary>
-                            <p>@entry.AlternativeQuestions</p>
-                        </details>
+                        <a class="focus-list-button" asp-page="/Admin/QA" asp-all-route-data="@(Model.ListRoute(1, item.Key))"
+                           asp-fragment="qa-entries-section" data-qa-group-key="@item.Key" data-group-choice data-group-search="@GroupModel(item.Model) @GroupSerial(item.Serial)"
+                           aria-current="@(Model.SelectedGroup == item ? "true" : null)">
+                            <span class="focus-list-button-label">№ @GroupSerial(item.Serial)</span>
+                            <span class="focus-list-count">@item.Count</span>
+                        </a>
                     }
-                    @if (entry.Attachments.Count > 0)
-                    {
-                        <div class="qa-media-grid compact">
-                            @foreach (var media in entry.Attachments)
-                            {
-                                <article class="qa-media-item">
-                                    @if (IsVideo(media))
-                                    {
-                                        <video controls src="@FileUrl(media)"></video>
-                                    }
-                                    else if (IsImage(media))
-                                    {
-                                        <img src="@FileUrl(media)" alt="@media.OriginalFileName" />
-                                    }
-                                    else
-                                    {
-                                        <a href="@FileUrl(media)" target="_blank" rel="noopener">@media.OriginalFileName</a>
-                                    }
-                                    <span>@media.OriginalFileName</span>
-                                </article>
-                            }
-                        </div>
-                    }
-                    <div class="form-actions">
-                        <a class="btn-secondary" asp-page="/Admin/QA" asp-route-EditId="@entry.Id" asp-route-ScopeFilter="@Model.ScopeFilter" asp-route-StatusFilter="@Model.StatusFilter" asp-route-MachineFilter="@Model.MachineFilter" asp-route-SerialFilter="@Model.SerialFilter" asp-route-SearchQuery="@Model.SearchQuery" asp-route-SearchMode="@Model.SearchMode" asp-route-SortOrder="@Model.SortOrder">@TechSupportRagBot.Services.UiText.T(HttpContext, "EditQA")</a>
-                        <form method="post" asp-page-handler="Reindex" asp-route-id="@entry.Id" class="row-action">
-                            <button class="btn-secondary" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Reindex")</button>
-                        </form>
-                        <form method="post" asp-page-handler="Delete" asp-route-id="@entry.Id" class="row-action">
-                            <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Delete")</button>
-                        </form>
-                    </div>
-                </div>
-            </details>
-                                }
-                            </div>
-                        </details>
-                    }
-                </div>
-            </details>
-        }
+                </details>
+            }
+        </nav>
+        <div class="qa-list-frame">
+            <partial name="_QAListPane" model="Model" />
+        </div>
     </div>
-
 </section>
 
 <script>
 window.initializeQAEntries = () => {
-    const list = document.getElementById('qa-entry-list');
-    const sort = document.getElementById('qa-sort-order');
-    const all = document.getElementById('qa-select-all');
+    const section = document.getElementById('qa-entries-section');
+    const all = section.querySelector('#qa-select-all');
     const count = document.getElementById('qa-selected-count');
     const selectedLabel = @Html.Raw(System.Text.Json.JsonSerializer.Serialize(TechSupportRagBot.Services.UiText.T(HttpContext, "SelectedCount")));
-    const checks = (scope = document) => [...scope.querySelectorAll('.qa-select-entry')];
+    const checks = (scope = section) => [...scope.querySelectorAll('.qa-select-entry')];
 
     function syncCheckbox(checkbox, entries) {
         const selected = entries.filter(entry => entry.checked).length;
@@ -472,10 +391,10 @@ window.initializeQAEntries = () => {
     }
 
     function updateSelectionState() {
-        document.querySelectorAll('[data-serial-group]').forEach(group => {
+        section.querySelectorAll('[data-serial-group]').forEach(group => {
             syncCheckbox(group.querySelector('.qa-select-serial'), checks(group));
         });
-        document.querySelectorAll('[data-model-group]').forEach(group => {
+        section.querySelectorAll('[data-model-group]').forEach(group => {
             syncCheckbox(group.querySelector('.qa-select-model'), checks(group));
         });
         const entries = checks();
@@ -485,71 +404,118 @@ window.initializeQAEntries = () => {
         count.textContent = `${selectedLabel} ${entries.filter(entry => entry.checked).length}`;
     }
 
-    all?.addEventListener('change', () => {
-        checks().forEach(entry => entry.checked = all.checked);
+    section.addEventListener('change', event => {
+        const checkbox = event.target;
+        if (!(checkbox instanceof HTMLInputElement) || checkbox.type !== 'checkbox') return;
+        const group = checkbox.closest('[data-model-group], [data-serial-group]');
+        if (checkbox === all || checkbox.matches('.qa-select-group')) {
+            const scope = checkbox.matches('.qa-select-model') ? checkbox.closest('[data-model-group]') : group;
+            checks(checkbox === all ? section : scope).forEach(entry => entry.checked = checkbox.checked);
+        }
         updateSelectionState();
     });
-    document.querySelectorAll('.qa-select-model').forEach(groupCheckbox => {
-        groupCheckbox.addEventListener('change', () => {
-            checks(groupCheckbox.closest('[data-model-group]')).forEach(entry => entry.checked = groupCheckbox.checked);
-            updateSelectionState();
-        });
-    });
-    document.querySelectorAll('.qa-select-serial').forEach(groupCheckbox => {
-        groupCheckbox.addEventListener('change', () => {
-            checks(groupCheckbox.closest('[data-serial-group]')).forEach(entry => entry.checked = groupCheckbox.checked);
-            updateSelectionState();
-        });
-    });
-    checks().forEach(entry => entry.addEventListener('change', updateSelectionState));
+    section.addEventListener('qa:batch-loaded', updateSelectionState);
     updateSelectionState();
-
-    sort?.addEventListener('change', () => {
-        const mode = sort.value;
-        list.querySelectorAll('.qa-group-entries').forEach(container => {
-            const cards = [...container.querySelectorAll(':scope > .qa-card')];
-            cards.sort((a, b) => {
-                if (mode === 'updated-desc') return Number(b.dataset.updated) - Number(a.dataset.updated);
-                if (mode === 'updated-asc') return Number(a.dataset.updated) - Number(b.dataset.updated);
-                const key = mode.startsWith('question') ? 'question' : mode.startsWith('status') ? 'status' : 'model';
-                const result = (a.dataset[key] || '').localeCompare(b.dataset[key] || '', 'ru');
-                return mode === 'question-desc' ? -result : result;
-            });
-            cards.forEach(card => container.appendChild(card));
-        });
-        document.querySelectorAll('input[name="SortOrder"]').forEach(x => x.value = mode);
-    });
 };
 window.initializeQAEntries();
 
 (() => {
     let pendingRequest;
-    document.addEventListener('change', async event => {
+    let renderedUrl = new URL(window.location.href);
+
+    function listFilters(url) {
+        const filters = new URLSearchParams(url.search);
+        filters.delete('GroupKey');
+        filters.delete('ListPage');
+        for (const [key, value] of [...filters]) {
+            if (!value || (key === 'SearchMode' && value === 'Keyword') ||
+                (key === 'SortOrder' && value === 'updated-desc')) filters.delete(key);
+        }
+        filters.sort();
+        return filters.toString();
+    }
+
+    async function loadList(url, paneOnly, historyAction) {
+        pendingRequest?.abort();
+        const request = new AbortController();
+        pendingRequest = request;
+        const section = document.getElementById('qa-entries-section');
+        const busy = paneOnly ? section.querySelector('#qa-entry-list') : section;
+        busy.setAttribute('aria-busy', 'true');
+        const fetchUrl = new URL(url);
+        fetchUrl.hash = '';
+        if (paneOnly) fetchUrl.searchParams.set('handler', 'GroupEntries');
+
+        try {
+            const response = await fetch(fetchUrl, { signal: request.signal, credentials: 'same-origin' });
+            if (!response.ok) throw new Error();
+            const documentFragment = new DOMParser().parseFromString(await response.text(), 'text/html');
+            if (request.signal.aborted) return;
+            const incoming = documentFragment.getElementById(busy.id);
+            if (!incoming) throw new Error();
+
+            if (paneOnly) {
+                const groupKey = incoming.dataset.qaGroupKey || '';
+                const paneHadFocus = busy.contains(document.activeElement);
+                busy.replaceWith(incoming);
+                section.querySelectorAll('.qa-group-nav a[data-qa-group-key]').forEach(link => {
+                    if (link.dataset.qaGroupKey === groupKey) {
+                        link.setAttribute('aria-current', 'true');
+                        const model = link.closest('details');
+                        if (model) model.open = true;
+                    } else {
+                        link.removeAttribute('aria-current');
+                    }
+                });
+                section.querySelectorAll('.qa-search-filter input[name="GroupKey"], #qa-bulk-form input[name="GroupKey"]')
+                    .forEach(input => { input.value = groupKey; });
+                if (paneHadFocus) incoming.focus({ preventScroll: true });
+                section.dispatchEvent(new Event('qa:batch-loaded'));
+                window.setupQABatches?.(section);
+            } else {
+                section.replaceWith(incoming);
+                window.initializeQAEntries();
+                window.setupGroupFilters?.(incoming);
+                window.setupQABatches?.(incoming);
+            }
+
+            if (historyAction) window.history[historyAction](null, '', url);
+            renderedUrl = url;
+        } catch (error) {
+            if (!request.signal.aborted) {
+                if (historyAction) window.location.assign(url);
+                else window.location.reload();
+            }
+        } finally {
+            busy.removeAttribute('aria-busy');
+            if (pendingRequest === request) pendingRequest = null;
+        }
+    }
+
+    document.addEventListener('click', event => {
+        const link = event.target.closest('.qa-group-nav a[data-qa-group-key]');
+        if (!link || event.defaultPrevented || event.button !== 0 ||
+            event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        if (link.getAttribute('aria-current') === 'true' && !pendingRequest) return;
+        loadList(new URL(link.href), true, 'pushState');
+    });
+
+    document.addEventListener('change', event => {
         const select = event.target;
         if (!(select instanceof HTMLSelectElement) ||
-            !select.matches('.qa-search-filter select[name="MachineFilter"], .qa-search-filter select[name="SerialFilter"], .qa-search-filter select[name="StatusFilter"], .qa-search-filter select[name="SearchMode"]')) return;
+            !select.matches('.qa-search-filter select[name="MachineFilter"], .qa-search-filter select[name="SerialFilter"], .qa-search-filter select[name="StatusFilter"], .qa-search-filter select[name="SearchMode"], .qa-search-filter select[name="SortOrder"]')) return;
 
         const form = select.form;
         const url = new URL(form.action || window.location.href, window.location.href);
         url.search = new URLSearchParams(new FormData(form)).toString();
-        pendingRequest?.abort();
-        const request = new AbortController();
-        pendingRequest = request;
-        try {
-            const response = await fetch(url, { signal: request.signal, credentials: 'same-origin' });
-            if (!response.ok) throw new Error(`QA filter request failed: ${response.status}`);
-            const nextSection = new DOMParser().parseFromString(await response.text(), 'text/html')
-                .getElementById('qa-entries-section');
-            if (!nextSection) throw new Error('QA entries section missing');
-            document.getElementById('qa-entries-section').replaceWith(nextSection);
-            window.history.replaceState(null, '', url);
-            window.initializeQAEntries();
-            window.setupQAFocusList?.();
-        } catch (error) {
-            if (error.name !== 'AbortError') form.requestSubmit();
-        } finally {
-            if (pendingRequest === request) pendingRequest = null;
-        }
+        loadList(url, false, 'replaceState');
+    });
+
+    window.addEventListener('popstate', () => {
+        const url = new URL(window.location.href);
+        const paneOnly = url.pathname === renderedUrl.pathname && listFilters(url) === listFilters(renderedUrl);
+        loadList(url, paneOnly);
     });
 })();
 </script>

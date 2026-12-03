@@ -43,6 +43,31 @@ public sealed class FileUploadValidationServiceTests
             () => _validator.ValidateAsync(file, UploadPurpose.Chat));
     }
 
+    [Theory]
+    [InlineData("Короткий текстовый файл.", true)]
+    [InlineData("Текст с \0 в содержимом.", false)]
+    public async Task Text_upload_validates_only_decoded_characters(string value, bool isValid)
+    {
+        await using var input = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(value));
+        var file = new FormFile(input, 0, input.Length, "file", "notes.txt")
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = "text/plain"
+        };
+
+        if (isValid)
+        {
+            await using var validated = await _validator.ValidateAsync(file, UploadPurpose.Knowledge);
+            Assert.Equal(UploadKind.Document, validated.Kind);
+            Assert.Equal(input.Length, validated.Length);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => _validator.ValidateAsync(file, UploadPurpose.Knowledge));
+        }
+    }
+
     [Fact]
     public async Task Svg_is_rejected_even_with_image_mime()
     {

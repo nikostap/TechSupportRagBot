@@ -36,6 +36,73 @@ public class RagSearchService : IRagSearchService
         _components = components;
     }
 
+    public async Task<RagSearchResult> SearchFirstQuestionAsync(
+        RagSearchRequest request, CancellationToken cancellationToken = default)
+    {
+        await CompleteMachineDataAsync(request, cancellationToken);
+        var (vector, failedEmbeddingAttempts) = await BotDependencyRetry.RunAsync(async token =>
+        {
+            var embedding = await _ollama.EmbedAsync(request.Question, token, ApiUsageCategories.RagSearch);
+            return embedding is { Length: > 0 } ? embedding : null;
+        }, TimeSpan.FromSeconds(10), cancellationToken);
+        if (vector is null)
+            return new RagSearchResult
+            {
+                TraceId = request.TraceId, IsTemporarilyUnavailable = true, ShouldCallOperator = true,
+                FailedEmbeddingAttempts = failedEmbeddingAttempts, Warning = "Embedding unavailable"
+            };
+
+        var allowedComponents = await ResolveAllowedComponentsAsync(request, cancellationToken);
+        var documents = await _db.KnowledgeDocuments.AsNoTracking().Include(x => x.Targets)
+            .Include(x => x.Machine).ToListAsync(cancellationToken);
+        var documentIds = documents.Where(x => DocumentExclusionReason(x, request, allowedComponents) == null
+                && MatchesMachine(request, x, x.MachineId, x.MachineModel ?? x.Machine?.Model,
+                    x.SerialNumber ?? x.Machine?.SerialNumber, documentType: null))
+            .Select(x => x.Id).ToArray();
+        request.DenseTopK = 200;
+        var (vectorHits, failedVectorSearchAttempts) = await BotDependencyRetry.RunAsync(
+            token => _qdrant.TryDenseSearchAsync(vector, request, token, documentIds),
+            TimeSpan.FromSeconds(6), cancellationToken);
+        if (vectorHits is null)
+            return new RagSearchResult
+            {
+                TraceId = request.TraceId, IsTemporarilyUnavailable = true, ShouldCallOperator = true,
+                FailedEmbeddingAttempts = failedEmbeddingAttempts, FailedVectorSearchAttempts = failedVectorSearchAttempts,
+                Warning = "Vector search unavailable",
+                Debug = new RagSearchDebugInfo { ApplicableDocumentIds = documentIds }
+            };
+        var hits = vectorHits.Select(hit => new SearchHit(hit.ChunkId, hit.Score, 0, 0, hit.Score))
+            .ToList();
+        var candidates = await LoadCandidatesAsync(hits, request, cancellationToken, allowedComponents);
+        var allowedDocuments = documentIds.ToHashSet();
+        var selected = candidates.Where(chunk => chunk.QAEntryId.HasValue
+                || chunk.DocumentId is int id && allowedDocuments.Contains(id) && chunk.SourceType != "ResolvedTicket")
+            .OrderByDescending(chunk => chunk.DenseScore)
+            .DistinctBy(chunk => (chunk.QAEntryId, chunk.QAEntryId.HasValue ? 0 : chunk.ChunkId))
+            .Take(5).ToList();
+        foreach (var chunk in selected) chunk.RerankScore = chunk.DenseScore;
+        return new RagSearchResult
+        {
+            TraceId = request.TraceId,
+            Chunks = selected,
+            FailedEmbeddingAttempts = failedEmbeddingAttempts,
+            FailedVectorSearchAttempts = failedVectorSearchAttempts,
+            Confidence = selected.Count > 0 ? selected[0].DenseScore : 0,
+            Warning = vectorHits.Count == 0 ? "No vector hits" : null,
+            Debug = new RagSearchDebugInfo
+            {
+                Query = request.Question,
+                NormalizedQuery = request.Question,
+                QueryIntent = "FirstQuestionVector",
+                ApplicableDocumentIds = documentIds,
+                VectorHits = vectorHits.Select((hit, index) => new RagSearchDebugHit
+                {
+                    ChunkId = hit.ChunkId, Rank = index + 1, DenseScore = hit.Score
+                }).ToList()
+            }
+        };
+    }
+
     public async Task<RagSearchResult> SearchAsync(RagSearchRequest request, CancellationToken cancellationToken = default)
     {
         var originalQuestion = request.Question;
@@ -289,7 +356,7 @@ public class RagSearchService : IRagSearchService
             builder.AppendLine($"Позиция станка {position.Key}: {position.Name}. Установленная модель: {position.ComponentModel}.");
         foreach (var chunk in result.Chunks)
         {
-            builder.AppendLine($"[ChunkId: {chunk.ChunkId}; Score: {chunk.RerankScore:F4}; Source: {chunk.SourceType}]");
+            builder.AppendLine($"[ChunkId: {chunk.ChunkId}; QAId: {chunk.QAEntryId?.ToString() ?? "none"}; Score: {chunk.RerankScore:F4}; Source: {chunk.SourceType}]");
             if (string.Equals(chunk.DocumentType, "QA", StringComparison.OrdinalIgnoreCase))
             {
                 AppendIfPresent(builder, "QA status", chunk.QAStatus);
@@ -311,6 +378,7 @@ public class RagSearchService : IRagSearchService
             AppendIfPresent(builder, "Причина", chunk.Cause);
             AppendIfPresent(builder, "Решение", chunk.Solution);
             AppendIfPresent(builder, "Узел", chunk.NodeName);
+            AppendIfPresent(builder, "Теги", chunk.Tags);
             builder.AppendLine(chunk.Text);
             builder.AppendLine("---");
         }
@@ -572,10 +640,68 @@ public class RagSearchService : IRagSearchService
         request.SerialNumber ??= machine.SerialNumber;
     }
 
+    private async Task<HashSet<int>> ResolveAllowedComponentsAsync(
+        RagSearchRequest request, CancellationToken cancellationToken)
+    {
+        if (request.MachineId is not int machineId) return [];
+        var machine = await _db.Machines.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == machineId, cancellationToken);
+        if (machine == null) return [];
+        return (await _components.ResolveAsync(machine, cancellationToken))
+            .Select(x => x.Component.Id).ToHashSet();
+    }
+
+    private static string? DocumentExclusionReason(
+        KnowledgeDocument? document, RagSearchRequest request, HashSet<int> allowedComponents)
+    {
+        if (document != null && document.DocumentKind != "Other"
+            && (document.Status != "Published" || !document.ClientDownloadAllowed))
+            return "Document is not published for clients";
+        if (document?.Targets.Count > 0 && (request.MachineId.HasValue || !string.IsNullOrWhiteSpace(request.MachineModel))
+            && !document.Targets.Any(target => target.MachineId == request.MachineId
+                || target.MachineModel == request.MachineModel))
+            return "Document target applicability";
+        if (document?.ComponentModelId is int componentId
+            && (!request.MachineId.HasValue || !allowedComponents.Contains(componentId)
+                || document.Status != "Published" || !document.ClientDownloadAllowed
+                || document.Targets.Count == 0 && document.MachineId != null && document.MachineId != request.MachineId
+                || document.Targets.Count == 0 && !string.IsNullOrWhiteSpace(document.MachineModel)
+                    && document.MachineModel != request.MachineModel
+                || !string.IsNullOrWhiteSpace(document.SerialNumber)
+                    && document.SerialNumber != request.SerialNumber))
+            return "Component applicability";
+        return null;
+    }
+
+    private static bool MatchesMachine(RagSearchRequest request, KnowledgeDocument? document,
+        int? chunkMachineId, string? machineModel, string? serialNumber, string? documentType)
+    {
+        var machine = document?.Machine;
+        var hasSerialRule = !string.IsNullOrWhiteSpace(serialNumber)
+            && !string.Equals(serialNumber, machine?.SerialNumber, StringComparison.OrdinalIgnoreCase);
+        var matchesSerialRule = !hasSerialRule
+            || (!string.IsNullOrWhiteSpace(request.SerialNumber)
+                && IsSerialNumberCompatible(serialNumber, request.SerialNumber));
+
+        return !request.MachineId.HasValue
+            || chunkMachineId == request.MachineId.Value
+            || (matchesSerialRule && string.IsNullOrWhiteSpace(machineModel) && chunkMachineId == null)
+            || (string.Equals(documentType, "QA", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrWhiteSpace(machineModel)
+                && string.IsNullOrWhiteSpace(serialNumber))
+            || document?.AppliesToAllMachines == true
+            || document?.Targets.Any(target => target.MachineId == request.MachineId
+                || target.MachineModel == request.MachineModel) == true
+            || (!string.IsNullOrWhiteSpace(request.MachineModel)
+                && IsMachineModelCompatible(machineModel, request.MachineModel, documentType)
+                && matchesSerialRule);
+    }
+
     private async Task<List<RagChunkCandidate>> LoadCandidatesAsync(
         IReadOnlyList<SearchHit> hits,
         RagSearchRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HashSet<int>? allowedComponents = null)
     {
         var hitByChunkId = hits
             .GroupBy(x => x.ChunkId)
@@ -592,15 +718,7 @@ public class RagSearchService : IRagSearchService
             .Where(x => chunkIds.Contains(x.Id))
             .ToListAsync(cancellationToken);
 
-        HashSet<int> allowedComponents = [];
-        if (request.MachineId is int requestMachineId)
-        {
-            var requestMachine = await _db.Machines.AsNoTracking()
-                .FirstOrDefaultAsync(x => x.Id == requestMachineId, cancellationToken);
-            if (requestMachine != null)
-                allowedComponents = (await _components.ResolveAsync(requestMachine, cancellationToken))
-                    .Select(x => x.Component.Id).ToHashSet();
-        }
+        allowedComponents ??= await ResolveAllowedComponentsAsync(request, cancellationToken);
 
         var candidates = new List<RagChunkCandidate>();
         var filteredOut = new List<object>();
@@ -621,55 +739,18 @@ public class RagSearchService : IRagSearchService
             }
 
             var document = chunk.KnowledgeDocument;
-            if (document != null && document.DocumentKind != "Other"
-                && (document.Status != "Published" || !document.ClientDownloadAllowed))
+            var documentExclusion = DocumentExclusionReason(document, request, allowedComponents);
+            if (documentExclusion != null)
             {
-                filteredOut.Add(new { chunk.Id, reason = "Document is not published for clients" });
+                filteredOut.Add(new { chunk.Id, reason = documentExclusion });
                 continue;
             }
-            if (document?.Targets.Count > 0 && (request.MachineId.HasValue || !string.IsNullOrWhiteSpace(request.MachineModel))
-                && !document.Targets.Any(target => target.MachineId == request.MachineId
-                    || target.MachineModel == request.MachineModel))
-            {
-                filteredOut.Add(new { chunk.Id, reason = "Document target applicability" });
-                continue;
-            }
-            if (document?.ComponentModelId is int componentId
-                && (!request.MachineId.HasValue || !allowedComponents.Contains(componentId)
-                    || document.Status != "Published" || !document.ClientDownloadAllowed
-                    || document.Targets.Count == 0 && document.MachineId != null && document.MachineId != request.MachineId
-                    || document.Targets.Count == 0 && !string.IsNullOrWhiteSpace(document.MachineModel)
-                        && document.MachineModel != request.MachineModel
-                    || !string.IsNullOrWhiteSpace(document.SerialNumber)
-                        && document.SerialNumber != request.SerialNumber))
-            {
-                filteredOut.Add(new { chunk.Id, reason = "Component applicability" });
-                continue;
-            }
+
             var machine = document?.Machine;
             var chunkMachineId = chunk.MachineId ?? document?.MachineId;
             var machineModel = chunk.MachineModel ?? document?.MachineModel ?? machine?.Model;
             var serialNumber = chunk.SerialNumber ?? document?.SerialNumber ?? machine?.SerialNumber;
-            var hasSerialRule = !string.IsNullOrWhiteSpace(serialNumber)
-                && !string.Equals(serialNumber, machine?.SerialNumber, StringComparison.OrdinalIgnoreCase);
-            var matchesSerialRule = !hasSerialRule
-                || (!string.IsNullOrWhiteSpace(request.SerialNumber)
-                    && IsSerialNumberCompatible(serialNumber, request.SerialNumber));
-
-            var matchesMachine = !request.MachineId.HasValue
-                || chunkMachineId == request.MachineId.Value
-                || (matchesSerialRule && string.IsNullOrWhiteSpace(machineModel) && chunkMachineId == null)
-                || (string.Equals(chunk.DocumentType, "QA", StringComparison.OrdinalIgnoreCase)
-                    && string.IsNullOrWhiteSpace(machineModel)
-                    && string.IsNullOrWhiteSpace(serialNumber))
-                || document?.AppliesToAllMachines == true
-                || document?.Targets.Any(target => target.MachineId == request.MachineId
-                    || target.MachineModel == request.MachineModel) == true
-                || (!string.IsNullOrWhiteSpace(request.MachineModel)
-                    && IsMachineModelCompatible(machineModel, request.MachineModel, chunk.DocumentType)
-                    && matchesSerialRule);
-
-            if (!matchesMachine)
+            if (!MatchesMachine(request, document, chunkMachineId, machineModel, serialNumber, chunk.DocumentType))
             {
                 filteredOut.Add(new
                 {

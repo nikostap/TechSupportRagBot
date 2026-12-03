@@ -1,4 +1,4 @@
-﻿@page "{id:int}"
+@page "{id:int}"
 @model TechSupportRagBot.Pages.Client.TicketModel
 @{
     ViewData["Title"] = Model.Ticket?.Title ?? TechSupportRagBot.Services.UiText.T(HttpContext, "Tickets", "Обращение");
@@ -28,6 +28,16 @@
         <span class="status-pill">@TechSupportRagBot.Services.UiText.Status(HttpContext, Model.Ticket.Status)</span>
     </section>
 
+    @if (TempData["MessageUploadFailed"] is true)
+    {
+        <p class="text-danger" role="alert">@TechSupportRagBot.Services.UiText.T(HttpContext, "UploadError")</p>
+    }
+
+    @if (Model.HasOlderMessages)
+    {
+        <button class="btn-secondary chat-history-button" type="button" data-older-messages>@TechSupportRagBot.Services.UiText.T(HttpContext, "LoadOlderMessages")</button>
+    }
+
     <div class="chat-shell"
          id="chatShell"
          data-ticket-id="@Model.Ticket.Id"
@@ -38,7 +48,7 @@
          data-operator-user-id="@Model.Ticket.OperatorUserId"
          data-active-operator-count="@Model.ActiveOperatorNames.Count"
          data-current-user-name="@(User.Identity?.Name ?? TechSupportRagBot.Services.UiText.T(HttpContext, "Client"))"
-         data-ask-bot="@Model.ShouldAskBot.ToString().ToLowerInvariant()"
+         data-bot-pending="@Model.BotPending.ToString().ToLowerInvariant()"
          data-bot-typing="@TechSupportRagBot.Services.UiText.T(HttpContext, "BotTyping", "Бот печатает")">
         @foreach (var item in Model.Messages)
         {
@@ -132,9 +142,6 @@
         }
     </div>
 
-    <form method="post" id="botRequestForm" asp-page-handler="Bot">
-        @Html.AntiForgeryToken()
-    </form>
     <form method="post" id="translationRequestForm" asp-page-handler="Translate">
         @Html.AntiForgeryToken()
     </form>
@@ -167,7 +174,7 @@
 }
 
 <div class="image-lightbox" id="imageLightbox" hidden>
-    <button class="image-lightbox-close" type="button" aria-label="Close">×</button>
+    <button class="image-lightbox-close" type="button" aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "BotTestCloseImage")">×</button>
     <img alt="" />
 </div>
 

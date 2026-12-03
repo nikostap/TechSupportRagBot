@@ -67,6 +67,13 @@ public class UserProfileModel : PageModel
             return Page();
         }
 
+        if (profile != AccessProfileService.Administrator
+            && !await _access.CanRemoveAdministratorProfileAsync(EditedUser!, HttpContext.RequestAborted))
+        {
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "KeepActiveAdministrator"));
+            return Page();
+        }
+
         var existing = await _userManager.FindByNameAsync(Input.UserName.Trim());
         if (existing != null && existing.Id != EditedUser!.Id)
         {

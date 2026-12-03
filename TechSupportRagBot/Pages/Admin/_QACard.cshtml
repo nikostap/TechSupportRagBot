@@ -1,0 +1,107 @@
+@model (TechSupportRagBot.Pages.Admin.QAModel List, TechSupportRagBot.Models.QAEntry Entry)
+@{
+    var entry = Model.Entry;
+}
+
+<details class="qa-card qa-compact-card" data-updated="@entry.UpdatedAt.Ticks" data-question="@entry.Question" data-status="@entry.Status" data-model="@entry.MachineModel" data-serial="@entry.SerialNumber">
+    <summary class="qa-card-summary" title="@entry.Question">
+        <input class="qa-select-entry" type="checkbox" name="SelectedIds" value="@entry.Id" form="qa-bulk-form" aria-label="@TechSupportRagBot.Services.UiText.T(Context, "SelectQA")" onclick="event.stopPropagation()" />
+        <span class="qa-summary-main">
+            <select form="qa-status-form-@entry.Id" name="status" class="qa-quick-status-select" aria-label="@TechSupportRagBot.Services.UiText.T(Context, "Status")" onchange="this.form.requestSubmit()" onclick="event.stopPropagation()">
+                @foreach (var status in Model.List.Statuses)
+                {
+                    <option value="@status" selected="@(status == entry.Status)">@TechSupportRagBot.Services.UiText.T(Context, $"QAStatus{status}")</option>
+                }
+            </select>
+            <strong>@entry.Question</strong>
+        </span>
+        <span class="qa-summary-meta">
+            @if (entry.Status == TechSupportRagBot.Models.QAEntryStatuses.Verified)
+            {
+                <span class="status-pill" data-qa-indexed="@Model.List.IndexedEntryIds.Contains(entry.Id).ToString().ToLowerInvariant()">
+                    @TechSupportRagBot.Services.UiText.T(Context, Model.List.IndexedEntryIds.Contains(entry.Id) ? "QaVectorReady" : "QaVectorPending")
+                </span>
+            }
+            @if (entry.Attachments.Count > 0)
+            {
+                <span>@TechSupportRagBot.Services.UiText.T(Context, "MediaForAnswer") · @entry.Attachments.Count</span>
+            }
+            <time>@entry.UpdatedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm")</time>
+        </span>
+    </summary>
+    <form id="qa-status-form-@entry.Id" method="post" asp-page="/Admin/QA" asp-page-handler="SetStatus" asp-route-id="@entry.Id" class="qa-quick-status-form">
+        <input type="hidden" name="GroupKey" value="@Model.List.GroupKey" />
+        <input type="hidden" name="ListPage" value="@Model.List.ListPage" />
+        <input type="hidden" name="ScopeFilter" value="@Model.List.ScopeFilter" />
+        <input type="hidden" name="StatusFilter" value="@Model.List.StatusFilter" />
+        <input type="hidden" name="MachineFilter" value="@Model.List.MachineFilter" />
+        <input type="hidden" name="SerialFilter" value="@Model.List.SerialFilter" />
+        <input type="hidden" name="SearchQuery" value="@Model.List.SearchQuery" />
+        <input type="hidden" name="SearchMode" value="@Model.List.SearchMode" />
+        <input type="hidden" name="SortOrder" value="@Model.List.SortOrder" />
+    </form>
+    <div class="qa-card-body">
+        <div class="qa-answer">@entry.Answer</div>
+        <dl class="qa-meta">
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "Category")</dt><dd>@Display(entry.Category)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "Model")</dt><dd>@Display(entry.MachineModel)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "SerialNumberRangeShort")</dt><dd>@Display(entry.SerialNumber)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "Node")</dt><dd>@Display(entry.NodeName)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "ProblemType")</dt><dd>@Display(entry.ProblemType)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "Keywords")</dt><dd>@Display(entry.Keywords)</dd></div>
+            <div><dt>@TechSupportRagBot.Services.UiText.T(Context, "Source")</dt><dd>@entry.Source</dd></div>
+        </dl>
+        @if (!string.IsNullOrWhiteSpace(entry.AlternativeQuestions))
+        {
+            <details class="qa-details">
+                <summary>@TechSupportRagBot.Services.UiText.T(Context, "AlternativeQuestions")</summary>
+                <p>@entry.AlternativeQuestions</p>
+            </details>
+        }
+        @if (entry.Attachments.Count > 0)
+        {
+            <div class="qa-media-grid compact">
+                @foreach (var media in entry.Attachments)
+                {
+                    <article class="qa-media-item">
+                        @if (IsVideo(media))
+                        {
+                            <video controls src="@FileUrl(media)"></video>
+                        }
+                        else if (IsImage(media))
+                        {
+                            <img src="@FileUrl(media)" alt="@media.OriginalFileName" />
+                        }
+                        else
+                        {
+                            <a href="@FileUrl(media)" target="_blank" rel="noopener">@media.OriginalFileName</a>
+                        }
+                        <span>@media.OriginalFileName</span>
+                    </article>
+                }
+            </div>
+        }
+        <div class="form-actions">
+            <a class="btn-secondary" asp-page="/Admin/QA" asp-route-EditId="@entry.Id" asp-all-route-data="Model.List.ListRoute(1)">@TechSupportRagBot.Services.UiText.T(Context, "EditQA")</a>
+            <form method="post" asp-page="/Admin/QA" asp-page-handler="Reindex" asp-all-route-data="Model.List.ListRoute(1)" asp-route-id="@entry.Id" class="row-action">
+                <button class="btn-secondary" type="submit">@TechSupportRagBot.Services.UiText.T(Context, "Reindex")</button>
+            </form>
+            <form method="post" asp-page="/Admin/QA" asp-page-handler="Delete" asp-all-route-data="Model.List.ListRoute(1)" asp-route-id="@entry.Id" class="row-action" data-confirm-delete>
+                <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(Context, "Delete")</button>
+            </form>
+        </div>
+    </div>
+</details>
+
+@functions {
+    private string Display(string? value) => string.IsNullOrWhiteSpace(value) ? TechSupportRagBot.Services.UiText.T(ViewContext.HttpContext, "NotSpecified") : value;
+    private static string FileUrl(TechSupportRagBot.Models.QAAttachment attachment) => $"/attachments/{attachment.PublicId:D}";
+    private static bool IsImage(TechSupportRagBot.Models.QAAttachment attachment) =>
+        attachment.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+    private static bool IsVideo(TechSupportRagBot.Models.QAAttachment attachment)
+    {
+        var extension = System.IO.Path.GetExtension(attachment.OriginalFileName).ToLowerInvariant();
+        return attachment.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
+            || extension is ".mp4" or ".mov" or ".avi";
+    }
+}

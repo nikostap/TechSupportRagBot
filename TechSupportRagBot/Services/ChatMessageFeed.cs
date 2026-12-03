@@ -4,6 +4,8 @@ namespace TechSupportRagBot.Services;
 
 public static class ChatMessageFeed
 {
+    public const int HistoryPageSize = 50;
+
     public static object ToPayload(ChatMessage message, bool needsTranslation, string? translation, string? currentUserId)
     {
         return new

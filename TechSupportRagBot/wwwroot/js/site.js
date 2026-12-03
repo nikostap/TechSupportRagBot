@@ -1,9 +1,7 @@
 (function () {
   const chatShell = document.getElementById("chatShell");
-  const botForm = document.getElementById("botRequestForm");
   const translationForm = document.getElementById("translationRequestForm");
   let chatConnection = null;
-  let botAnswerInFlight = false;
   let messageCursor = Number(chatShell?.dataset.lastMessageId || "0");
   let messagesLoading = null;
 
@@ -35,7 +33,7 @@
       .replaceAll("'", "&#039;");
   }
 
-  function appendFeedMessage(payload) {
+  function appendFeedMessage(payload, before = null) {
     if (!chatShell || chatShell.querySelector(`[data-message-id='${Number(payload.id)}']`)) {
       return;
     }
@@ -91,10 +89,10 @@
       }
       message.appendChild(attachments);
     }
-    chatShell.appendChild(message);
+    chatShell.insertBefore(message, before);
     setupVideoPlayback(message);
     if (payload.needsTranslation && !payload.translation) setupLazyTranslations();
-    if (nearBottom) scrollChatToBottom();
+    if (nearBottom && !before) scrollChatToBottom();
   }
 
   async function syncMessages() {
@@ -121,42 +119,46 @@
     try { await messagesLoading; } finally { messagesLoading = null; }
   }
 
-  async function requestBotAnswer() {
-    if (!chatShell || !botForm || chatShell.dataset.askBot !== "true" || botAnswerInFlight) {
-      return;
-    }
-
-    botAnswerInFlight = true;
-    chatShell.dataset.askBot = "false";
-    const ticketId = chatShell.dataset.ticketId;
-    const token = botForm.querySelector("input[name='__RequestVerificationToken']")?.value;
-    const typing = createTyping(chatShell.dataset.botTyping || text("BotTyping"), "bot");
-    chatShell.appendChild(typing);
-    scrollChatToBottom();
-
+  document.querySelector("[data-older-messages]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const first = chatShell?.querySelector("[data-message-id]");
+    if (!first) return;
+    button.disabled = true;
     try {
-      const response = await fetch(`?handler=Bot&id=${encodeURIComponent(ticketId)}`, {
-        method: "POST",
-        headers: {
-          "Accept": "application/json",
-          "RequestVerificationToken": token || ""
-        }
-      });
+      const response = await fetch(`?handler=Messages&beforeId=${Number(first.dataset.messageId)}`, { cache: "no-store" });
+      if (!response.ok) throw new Error();
       const payload = await response.json();
-      if (payload.ok) {
-        typing.remove();
-        await syncMessages();
-        if (payload.escalated) {
-          chatShell.dataset.ticketStatus = "WaitingForOperator";
-        } else {
-          chatShell.dataset.ticketStatus = "BotAnswered";
-        }
-
-      }
+      const position = first.getBoundingClientRect().top;
+      for (const item of payload.messages) appendFeedMessage(item, first);
+      button.hidden = !payload.hasOlderMessages;
+      window.scrollBy(0, first.getBoundingClientRect().top - position);
+    } catch {
+      window.alert(text("ChatHistoryLoadFailed"));
     } finally {
-      botAnswerInFlight = false;
-      typing.remove();
+      button.disabled = false;
     }
+  });
+
+  let botTypingIndicator = null;
+  function updateBotTyping(pending) {
+    if (!chatShell?.dataset.botTyping) return;
+    if (pending && !botTypingIndicator) {
+      botTypingIndicator = createTyping(chatShell.dataset.botTyping, "bot");
+      chatShell.appendChild(botTypingIndicator);
+      scrollChatToBottom();
+    } else if (!pending && botTypingIndicator) {
+      botTypingIndicator.remove();
+      botTypingIndicator = null;
+    }
+  }
+
+  function markChatClosed(statusLabel) {
+    if (!chatShell) return;
+    chatShell.dataset.ticketStatus = "Closed";
+    updateBotTyping(false);
+    document.querySelectorAll("form.chat-form").forEach(form => { form.hidden = true; });
+    const statusPill = document.querySelector(".page-head .status-pill");
+    if (statusPill && statusLabel) statusPill.textContent = statusLabel;
   }
 
   function setupFilePickers() {
@@ -476,7 +478,11 @@
         form.dataset.submitting = "true";
         form.setAttribute("aria-busy", "true");
         form.querySelectorAll("button[type='submit'], input[type='submit']").forEach((button) => {
-          button.disabled = true;
+          if (button === event.submitter) {
+            button.setAttribute("aria-disabled", "true");
+          } else {
+            button.disabled = true;
+          }
           button.dataset.originalText = button.textContent || "";
           if (button.tagName === "BUTTON") {
             button.textContent = text("Sending");
@@ -768,14 +774,11 @@
           });
           const payload = await response.json();
           if (payload.ok) {
+            if (payload.closed) markChatClosed(payload.statusLabel);
             await syncMessages();
             form.reset();
             const labelText = form.querySelector(".file-picker span");
             if (labelText) labelText.textContent = text("ChooseFile");
-            if (payload.text?.trim() && chatShell && botForm && !chatShell.dataset.operatorUserId && chatShell.dataset.ticketStatus !== "Closed") {
-              chatShell.dataset.askBot = "true";
-              requestBotAnswer();
-            }
           } else {
             window.alert(payload.error || text("SendFailed"));
           }
@@ -802,53 +805,15 @@
     });
   }
 
-  function setupMessageDeleteConfirm() {
-    let activeForm = null;
-    let modal = document.querySelector(".delete-confirm-modal");
+  function setupDeleteConfirmation() {
+    const dialog = document.getElementById("delete-confirm");
+    if (!dialog) return;
+    const description = dialog.querySelector("p");
+    const accept = dialog.querySelector("[data-delete-submit]");
+    let pending;
+    let confirmedForm;
 
-    if (!modal) {
-      modal = document.createElement("div");
-      modal.className = "delete-confirm-modal";
-      modal.hidden = true;
-      modal.innerHTML = `
-        <div class="delete-confirm-card" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle">
-          <div class="delete-confirm-icon">×</div>
-          <div>
-            <h2 id="deleteConfirmTitle">${text("DeleteMessageQuestion")}</h2>
-            <p>${text("DeleteMessageWarning")}</p>
-          </div>
-          <div class="delete-confirm-actions">
-            <button type="button" class="btn-secondary delete-confirm-cancel">${text("Cancel")}</button>
-            <button type="button" class="btn-danger delete-confirm-submit">${text("Delete")}</button>
-          </div>
-        </div>`;
-      document.body.appendChild(modal);
-    }
-
-    const close = () => {
-      modal.hidden = true;
-      activeForm = null;
-    };
-
-    modal.querySelector(".delete-confirm-cancel")?.addEventListener("click", close);
-    modal.addEventListener("click", (event) => {
-      if (event.target === modal) {
-        close();
-      }
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !modal.hidden) {
-        close();
-      }
-    });
-    modal.querySelector(".delete-confirm-submit")?.addEventListener("click", async () => {
-      if (!activeForm) {
-        close();
-        return;
-      }
-      const form = activeForm;
-      modal.hidden = true;
-      activeForm = null;
+    async function deleteChatMessage(form) {
       try {
         const token = form.querySelector("input[name='__RequestVerificationToken']")?.value
           || document.querySelector("input[name='__RequestVerificationToken']")?.value || "";
@@ -864,15 +829,42 @@
       } catch {
         window.alert(text("DeleteMessageFailed"));
       }
-    });
+    }
 
     document.addEventListener("submit", (event) => {
-      const form = event.target.closest(".message-delete-form");
-      if (!form) return;
+      const form = event.target;
+      const button = event.submitter;
+      if (form === confirmedForm || event.defaultPrevented) return;
+      const isMessage = form.matches(".message-delete-form");
+      if (!isMessage && !form.hasAttribute("data-confirm-delete") && !button?.hasAttribute("data-confirm-delete")) return;
       event.preventDefault();
-      activeForm = form;
-      modal.hidden = false;
-      modal.querySelector(".delete-confirm-cancel")?.focus();
+      event.stopImmediatePropagation();
+      if (dialog.open) return;
+      pending = { form, button, isMessage };
+      description.textContent = isMessage ? text("DeleteMessageWarning") : form.dataset.confirmMessage || dialog.dataset.message;
+      const buttonLabel = button?.getAttribute("aria-label") || button?.textContent.trim();
+      accept.textContent = isMessage ? text("Delete") : (buttonLabel && buttonLabel !== "×" ? buttonLabel : button?.title || text("Delete"));
+      dialog.showModal();
+    }, true);
+
+    dialog.querySelector("[data-delete-cancel]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) pending = null;
+    });
+    accept.addEventListener("click", () => {
+      const action = pending;
+      if (!action) return;
+      dialog.close();
+      if (action.isMessage) {
+        deleteChatMessage(action.form);
+        return;
+      }
+      confirmedForm = action.form;
+      try {
+        action.form.requestSubmit(action.button ?? undefined);
+      } finally {
+        confirmedForm = null;
+      }
     });
   }
 
@@ -898,7 +890,8 @@
 
       isChecking = true;
       try {
-        const response = await fetch(`?handler=Snapshot&id=${encodeURIComponent(ticketId)}`, {
+        const fromId = Number(chatShell.querySelector("[data-message-id]")?.dataset.messageId || 0);
+        const response = await fetch(`?handler=Snapshot&id=${encodeURIComponent(ticketId)}&visibleFromId=${fromId}`, {
           method: "GET",
           headers: {
             "Accept": "application/json"
@@ -911,18 +904,20 @@
         }
 
         if (Number(snapshot.lastMessageId || 0) > messageCursor) await syncMessages();
-        if (Number(snapshot.messageCount || 0) < chatShell.querySelectorAll("[data-message-id]").length) {
-          const idsResponse = await fetch(`?handler=MessageIds&id=${encodeURIComponent(ticketId)}`, { cache: "no-store" });
+        const visible = [...chatShell.querySelectorAll("[data-message-id]")].filter(node => Number(node.dataset.messageId) >= fromId);
+        if (Number(snapshot.visibleMessageCount ?? snapshot.messageCount) < visible.length) {
+          const idsResponse = await fetch(`?handler=MessageIds&id=${encodeURIComponent(ticketId)}&fromId=${fromId}`, { cache: "no-store" });
           if (idsResponse.ok) {
             const idsPayload = await idsResponse.json();
             if (idsPayload.ok) {
               const ids = new Set(idsPayload.ids.map(Number));
-              chatShell.querySelectorAll("[data-message-id]").forEach((node) => {
+              visible.forEach((node) => {
                 if (!ids.has(Number(node.dataset.messageId))) node.remove();
               });
             }
           }
         }
+        updateBotTyping(snapshot.botPending === true);
         chatShell.dataset.ticketStatus = snapshot.status || "";
         chatShell.dataset.operatorUserId = snapshot.operatorUserId || "";
         chatShell.dataset.activeOperatorCount = String(snapshot.activeOperatorCount || 0);
@@ -1161,7 +1156,7 @@
   setupVideoAjaxUpload();
   setupVideoPlayback();
   setupExistingVideoStatusPolling();
-  setupMessageDeleteConfirm();
+  setupDeleteConfirmation();
   setupSubmitLocks();
   setupImageLightbox();
   setupLazyTranslations();
@@ -1169,6 +1164,6 @@
   setupOperatorTimeTracking();
   setupChatSignalR();
   scrollChatToBottom();
-  requestBotAnswer();
+  updateBotTyping(chatShell?.dataset.botPending === "true");
 })();
 

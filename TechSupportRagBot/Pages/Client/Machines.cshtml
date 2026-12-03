@@ -1,5 +1,6 @@
 @page
 @model TechSupportRagBot.Pages.Client.MachinesModel
+@using TechSupportRagBot.Services
 @{
     ViewData["Title"] = TechSupportRagBot.Services.UiText.T(HttpContext, "MyMachines", "Мои станки");
 }
@@ -9,7 +10,10 @@
         <p class="eyebrow">@TechSupportRagBot.Services.UiText.T(HttpContext, "Equipment", "Оборудование")</p>
         <h1>@TechSupportRagBot.Services.UiText.T(HttpContext, "MyMachines", "Мои станки")</h1>
     </div>
+    <div class="dashboard-actions">
+    <a class="btn-secondary as-link" asp-page="/Client/Licenses">@UiText.T(HttpContext, "MyLicenses")</a>
     <a class="btn-main" asp-page="/Client/Activate">@TechSupportRagBot.Services.UiText.T(HttpContext, "ActivateKey", "Активировать ключ")</a>
+    </div>
 </section>
 
 @if (Model.Machines.Count == 0)
@@ -24,6 +28,8 @@ else
     @foreach (var item in Model.Machines)
     {
         var machine = item.Machine;
+        var license = Model.LicensesByMachine.GetValueOrDefault(item.MachineId);
+        var licenseStatus = license == null ? "LicenseNotFoundForMachine" : LicenseLifecycle.StatusKey(license, Model.Now);
         <article class="machine-card client-machine-card">
             <header class="client-machine-card-head">
                 <span class="client-machine-mark" aria-hidden="true">CE</span>
@@ -46,6 +52,14 @@ else
                     <dt>@TechSupportRagBot.Services.UiText.T(HttpContext, "SerialNumber", "Серийный номер")</dt>
                     <dd class="client-machine-serial">@(string.IsNullOrWhiteSpace(machine?.SerialNumber) ? "—" : machine.SerialNumber)</dd>
                 </div>
+                <div>
+                    <dt>@UiText.T(HttpContext, "License")</dt>
+                    <dd><span class="status-pill license-state" data-license-state="@licenseStatus">@UiText.T(HttpContext, licenseStatus)</span></dd>
+                </div>
+                @if (license != null)
+                {
+                    <div><dt>@UiText.T(HttpContext, "ExpiresAt")</dt><dd>@LicenseLifecycle.ExpiryDate(HttpContext, license.ExpiresAt)</dd></div>
+                }
             </dl>
             <div class="client-machine-card-footer"><a class="btn-main" asp-page="/Client/MachineDocuments" asp-route-machineId="@machine?.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "MachineDocumentation")</a></div>
         </article>

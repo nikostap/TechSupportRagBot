@@ -38,36 +38,21 @@ public class TicketAutoCloseService : BackgroundService
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
         var threshold = DateTime.UtcNow.AddHours(-24);
 
-        var candidates = await db.Tickets
-            .Include(x => x.Messages)
-            .Include(x => x.OperatorAssignments)
-            .Where(x =>
-                x.Status != TicketStatuses.Closed &&
-                x.OperatorUserId == null &&
-                !x.OperatorAssignments.Any() &&
-                (x.Status == TicketStatuses.New || x.Status == TicketStatuses.BotAnswered))
-            .ToListAsync(cancellationToken);
+        var eligible = db.Tickets.Where(x => x.OperatorUserId == null && !x.OperatorAssignments.Any()
+            && (x.Status == TicketStatuses.New || x.Status == TicketStatuses.BotAnswered));
+        var idle = eligible.Where(x => x.Messages.Any() && !x.Messages.Any(message => message.CreatedAt > threshold));
+        var ids = await idle.OrderBy(x => x.Id).Select(x => x.Id).ToListAsync(cancellationToken);
+        if (ids.Count == 0) return;
 
-        var closed = 0;
-        foreach (var ticket in candidates)
-        {
-            var lastMessage = ticket.Messages.OrderByDescending(x => x.CreatedAt).FirstOrDefault();
-            if (lastMessage == null || lastMessage.CreatedAt > threshold)
-            {
-                continue;
-            }
-
-            // Автоматически закрываем только диалоги, оставшиеся в режиме общения с ботом.
-            // В базу знаний их не индексируем: клиент явно не подтвердил, что вопрос решен.
-            ticket.Status = TicketStatuses.Closed;
-            ticket.ClosedAt = DateTime.UtcNow;
-            closed++;
-        }
-
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Recheck activity after acquiring the same ticket row locks used by message writers.
+        await eligible.Where(x => ids.Contains(x.Id))
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.Status, x => x.Status), cancellationToken);
+        var closed = await idle.Where(x => ids.Contains(x.Id)).ExecuteUpdateAsync(change => change
+            .SetProperty(x => x.Status, TicketStatuses.Closed)
+            .SetProperty(x => x.ClosedAt, DateTime.UtcNow), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         if (closed > 0)
-        {
-            await db.SaveChangesAsync(cancellationToken);
             _logger.LogInformation("Auto-closed {Count} idle bot tickets.", closed);
-        }
     }
 }

@@ -25,24 +25,16 @@ public class TicketsModel : PageModel
             .Where(x => x.Id == userId)
             .Select(x => x.ClientId)
             .FirstOrDefaultAsync();
-        var tickets = await _db.Tickets
-            .Include(x => x.Machine)
-            .Include(x => x.Messages)
-            .Where(x => clientId != null && _db.Users.Any(user =>
-                user.Id == x.ClientUserId && user.ClientId == clientId))
+        var tickets = await _db.Tickets.AsNoTracking().Include(x => x.Machine)
+            .Where(x => clientId != null && x.ClientUser!.ClientId == clientId)
             .OrderByDescending(x => x.CreatedAt)
-            .ToListAsync();
+            .Select(ticket => new TicketRow(ticket, string.IsNullOrWhiteSpace(userId) ? 0
+                : ticket.Messages.Count(message => message.AuthorUserId != userId && !message.IsReadByClient)))
+            .ToListAsync(HttpContext.RequestAborted);
 
         TotalTicketCount = tickets.Count;
 
         TicketGroups = tickets
-            .Select(ticket => new TicketRow(
-                ticket,
-                string.IsNullOrWhiteSpace(userId)
-                    ? 0
-                    : ticket.Messages.Count(x =>
-                        x.AuthorUserId != userId &&
-                        !x.IsReadByClient)))
             .GroupBy(x => new
             {
                 MachineId = x.Ticket.MachineId,

@@ -2,7 +2,7 @@ namespace TechSupportRagBot.Services;
 
 public interface IBackgroundTaskQueue
 {
-    ValueTask QueueAsync(VideoProcessingTask task, CancellationToken cancellationToken = default);
+    bool TryQueue(VideoProcessingTask task);
 
     ValueTask<VideoProcessingTask> DequeueAsync(CancellationToken cancellationToken);
 }

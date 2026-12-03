@@ -52,15 +52,15 @@
                     foreach (var user in client.Users)
                     {
                         <tr>
-                            <td>@client.Name</td>
-                            <td>@user.FullName</td>
-                            <td><code>@user.UserName</code></td>
-                            <td>@user.Email</td>
-                            <td>@client.ContactPhone</td>
-                            <td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Company")">@client.Name</td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "User")">@user.FullName</td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Username")"><code>@user.UserName</code></td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Email")">@user.Email</td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Phone")">@client.ContactPhone</td>
+                            <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Actions")">
                                 <div class="table-actions">
                                     <a class="btn-secondary as-link" asp-page="/Admin/UserProfile" asp-route-id="@user.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "Profile", "Профиль")</a>
-                                    <form method="post" asp-page-handler="Delete" asp-route-id="@client.Id" class="row-action">
+                                    <form method="post" asp-page-handler="Delete" asp-route-id="@client.Id" class="row-action" data-confirm-delete>
                                         <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Delete", "Удалить")</button>
                                     </form>
                                 </div>
@@ -109,9 +109,9 @@
                     var hasPassword = isLinked && machine != null && TechSupportRagBot.Services.MonthlyPasswordGenerator.TryForMachine(
                         machine, DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(1)), Model.MonthlyPasswordModelIds, out _);
                     <tr>
-                        <td>@machine?.Model @machine?.SerialNumber (@machine?.Name)</td>
-                        <td>@(license?.ExpiresAt?.ToString("dd.MM.yyyy") ?? TechSupportRagBot.Services.UiText.T(HttpContext, "NoExpiry"))</td>
-                        <td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Machine")">@machine?.Model @machine?.SerialNumber (@machine?.Name)</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "ExpiresAt")">@(license?.ExpiresAt?.ToString("dd.MM.yyyy") ?? TechSupportRagBot.Services.UiText.T(HttpContext, "NoExpiry"))</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "MonthlyPasswordAutoEmail")">
                             <label class="machine-automation-check">
                                 <input type="checkbox" name="monthlyPasswordEmailEnabled" value="true" form="@formId"
                                        checked="@(automation?.MonthlyPasswordEmailEnabled == true)"
@@ -119,12 +119,12 @@
                                 <span>@TechSupportRagBot.Services.UiText.T(HttpContext, !isLinked ? "NotActivated" : hasPassword ? "MonthlyPasswordReady" : "MonthlyPasswordUnavailable")</span>
                             </label>
                         </td>
-                        <td><label class="machine-automation-check">
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "AutoRenewSupportLicense")"><label class="machine-automation-check">
                             <input type="checkbox" name="autoRenewSupportLicense" value="true" form="@formId"
                                    checked="@(automation?.AutoRenewSupportLicense == true)"
                                    aria-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "AutoRenewSupportLicense")" />
                         </label></td>
-                        <td><form id="@formId" method="post" asp-page-handler="MachineAutomation">
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Actions")"><form id="@formId" method="post" asp-page-handler="MachineAutomation">
                             <input type="hidden" name="clientId" value="@client.Id" />
                             <input type="hidden" name="machineId" value="@id" />
                             <button class="btn-secondary" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "Save")</button>

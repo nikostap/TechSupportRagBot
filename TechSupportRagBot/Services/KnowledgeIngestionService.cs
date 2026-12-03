@@ -7,6 +7,8 @@ namespace TechSupportRagBot.Services;
 public class KnowledgeIngestionService
 {
     private readonly ApplicationDbContext _db;
+    private readonly SystemSettingsService _settings;
+    private readonly ILogger<KnowledgeIngestionService> _logger;
     private readonly DocumentTextExtractor _extractor;
     private readonly OllamaClient _ollama;
     private readonly QdrantKnowledgeClient _qdrant;
@@ -27,7 +29,9 @@ public class KnowledgeIngestionService
         DocumentTypeDetector typeDetector,
         DocumentEnrichmentService enrichment,
         FileStorageService storage,
-        PreparedManualService preparedManual)
+        PreparedManualService preparedManual,
+        SystemSettingsService settings,
+        ILogger<KnowledgeIngestionService> logger)
     {
         _db = db;
         _extractor = extractor;
@@ -39,6 +43,8 @@ public class KnowledgeIngestionService
         _enrichment = enrichment;
         _storage = storage;
         _preparedManual = preparedManual;
+        _settings = settings;
+        _logger = logger;
     }
 
     public async Task IndexDocumentAsync(KnowledgeDocument document, CancellationToken cancellationToken = default,
@@ -545,52 +551,66 @@ public class KnowledgeIngestionService
 
     public async Task EnsureVectorIndexCompatibleAsync(CancellationToken cancellationToken = default)
     {
+        var current = await _settings.GetEmbeddingIndexAsync(cancellationToken);
         var probe = await _ollama.EmbedAsync("embedding dimension compatibility check", cancellationToken, ApiUsageCategories.Vectorization);
-        if (probe == null)
-        {
-            return;
-        }
-
+        if (probe == null) return;
         var currentSize = await _qdrant.GetCollectionVectorSizeAsync(cancellationToken);
-        if (currentSize < 0 || currentSize == probe.Length)
-        {
-            return;
-        }
+        if (currentSize >= 0 && currentSize != probe.Length)
+            await BuildEmbeddingIndexAsync(current.Provider, current.Model, cancellationToken);
+    }
 
-        await _audit.WriteAsync("Knowledge.VectorIndex.DimensionChanged", new
+    public async Task<bool> BuildEmbeddingIndexAsync(string provider, string model, CancellationToken cancellationToken,
+        EmbeddingIndexRequest? request = null)
+    {
+        var current = await _settings.GetEmbeddingIndexAsync(cancellationToken);
+        var probe = await _ollama.EmbedForModelAsync("embedding dimension compatibility check", provider, model,
+            cancellationToken, ApiUsageCategories.Vectorization);
+        if (probe is not { Length: > 0 } || probe.Any(x => !float.IsFinite(x)) || probe.All(x => x == 0)) return false;
+        var collection = $"{current.Collection.Split("--")[0]}--{Guid.NewGuid():N}";
+        var created = false;
+        var activated = false;
+        try
         {
-            previousVectorSize = currentSize,
-            currentVectorSize = probe.Length
-        }, cancellationToken: cancellationToken);
-
-        if (!await _qdrant.RecreateCollectionAsync(probe.Length, cancellationToken))
-        {
-            return;
-        }
-
-        var chunks = await _db.KnowledgeChunks
-            .OrderBy(x => x.Id)
-            .ToListAsync(cancellationToken);
-        var indexed = 0;
-        foreach (var chunk in chunks)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            chunk.QdrantPointId = null;
-            var vector = await _ollama.EmbedAsync(BuildEmbeddingText(chunk, null), cancellationToken, ApiUsageCategories.Vectorization);
-            if (vector != null && vector.Length == probe.Length
-                && await _qdrant.UpsertAsync(chunk, vector, chunk.Source, cancellationToken))
+            created = await _qdrant.CreateCollectionAsync(collection, probe.Length, cancellationToken);
+            if (!created) return false;
+            var chunks = await _db.KnowledgeChunks.AsNoTracking().OrderBy(x => x.Id).ToListAsync(cancellationToken);
+            foreach (var chunk in chunks)
             {
-                indexed++;
+                var vector = await _ollama.EmbedForModelAsync(BuildEmbeddingText(chunk, null), provider, model,
+                    cancellationToken, ApiUsageCategories.Vectorization);
+                if (vector == null || vector.Length != probe.Length || vector.Any(x => !float.IsFinite(x))
+                    || vector.All(x => x == 0) || !await _qdrant.UpsertAsync(chunk, vector, chunk.Source, cancellationToken, collection))
+                    return false;
+            }
+            await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken);
+            if (_db.Database.IsNpgsql())
+                await _db.Database.ExecuteSqlRawAsync("LOCK TABLE \"KnowledgeChunks\" IN SHARE ROW EXCLUSIVE MODE", cancellationToken);
+            _settings.RefreshEmbeddingIndex();
+            if (await _settings.GetEmbeddingIndexAsync(cancellationToken) != current) return false;
+            var saved = await _db.KnowledgeChunks.OrderBy(x => x.Id).ToListAsync(cancellationToken);
+            if (!saved.Select(x => x.Id).SequenceEqual(chunks.Select(x => x.Id))) return false;
+            if (request != null && !await _settings.CompleteEmbeddingIndexRequestAsync(request, success: true, cancellationToken))
+                return false;
+            for (var i = 0; i < saved.Count; i++) saved[i].QdrantPointId = chunks[i].QdrantPointId;
+            await _settings.ActivateEmbeddingIndexAsync(new EmbeddingIndexSettings(provider, model, collection), cancellationToken);
+            await transaction.CommitAsync(CancellationToken.None);
+            _settings.RefreshEmbeddingIndex();
+            activated = true;
+            return true;
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not build the staged embedding index.");
+            return false;
+        }
+        finally
+        {
+            if (created && !activated)
+            {
+                try { await _qdrant.DeleteCollectionAsync(collection, CancellationToken.None); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Could not remove a staging embedding index."); }
             }
         }
-
-        await _db.SaveChangesAsync(cancellationToken);
-        await _audit.WriteAsync("Knowledge.VectorIndex.Rebuilt", new
-        {
-            vectorSize = probe.Length,
-            chunksCount = chunks.Count,
-            indexed
-        }, cancellationToken: cancellationToken);
     }
 
     private async Task<string> InferCategoryAsync(string text, CancellationToken cancellationToken)

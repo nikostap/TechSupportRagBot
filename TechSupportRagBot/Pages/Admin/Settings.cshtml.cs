@@ -1,4 +1,6 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -17,6 +19,9 @@ public class SettingsModel : PageModel
     private readonly QwenOptions _qwenOptions;
     private readonly AiTunnelOptions _aiTunnelOptions;
     private readonly StorageOptions _storageOptions;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<SettingsModel> _logger;
 
     public SettingsModel(
         OllamaClient ollama,
@@ -25,7 +30,10 @@ public class SettingsModel : PageModel
         IOptions<DeepSeekOptions> deepSeekOptions,
         IOptions<QwenOptions> qwenOptions,
         IOptions<AiTunnelOptions> aiTunnelOptions,
-        IOptions<StorageOptions> storageOptions)
+        IOptions<StorageOptions> storageOptions,
+        IHttpClientFactory httpClientFactory,
+        IMemoryCache cache,
+        ILogger<SettingsModel> logger)
     {
         _ollama = ollama;
         _settings = settings;
@@ -34,12 +42,18 @@ public class SettingsModel : PageModel
         _qwenOptions = qwenOptions.Value;
         _aiTunnelOptions = aiTunnelOptions.Value;
         _storageOptions = storageOptions.Value;
+        _httpClientFactory = httpClientFactory;
+        _cache = cache;
+        _logger = logger;
     }
 
     [BindProperty]
     public SettingsInput Input { get; set; } = new();
 
+    public EmbeddingIndexRequest? EmbeddingRequest { get; private set; }
+
     public IReadOnlyList<OllamaClient.OllamaModelInfo> Models { get; private set; } = Array.Empty<OllamaClient.OllamaModelInfo>();
+    public IReadOnlyList<string> AiTunnelChatModels { get; private set; } = Array.Empty<string>();
 
     public bool HasOpenAiKey => !string.IsNullOrWhiteSpace(_openAiOptions.ApiKey);
 
@@ -79,26 +93,21 @@ public class SettingsModel : PageModel
 
     public async Task<IActionResult> OnPostAsync()
     {
-        await LoadAsync(fillInput: false);
-
         if (!ModelState.IsValid)
         {
+            await LoadAsync(fillInput: false);
             return Page();
         }
 
         if (Input.StorageProvider == "S3" && !IsS3Configured)
         {
             ModelState.AddModelError(nameof(Input.StorageProvider), TechSupportRagBot.Services.UiText.T(HttpContext, "S3NotConfigured"));
+            await LoadAsync(fillInput: false);
             return Page();
         }
 
-        await _settings.SaveModelsAsync(
-            Input.ChatProvider,
-            Input.EmbeddingProvider,
-            Input.ChatModel,
-            Input.EmbeddingModel,
-            HttpContext.RequestAborted);
-
+        await _settings.RequestEmbeddingIndexAsync(Input.EmbeddingProvider, Input.EmbeddingModel, HttpContext.RequestAborted);
+        await _settings.SaveModelsAsync(Input.ChatProvider, Input.ChatModel, HttpContext.RequestAborted);
         await _settings.SaveNotificationsAsync(Input.UnreadEmailDelayMinutes, HttpContext.RequestAborted);
         await _settings.SaveStorageProviderAsync(Input.StorageProvider, HttpContext.RequestAborted);
         StatusMessage = TechSupportRagBot.Services.UiText.T(HttpContext, "SettingsSaved");
@@ -132,18 +141,63 @@ public class SettingsModel : PageModel
 
     private async Task LoadAsync(bool fillInput = true)
     {
+        EmbeddingRequest = await _settings.GetEmbeddingIndexRequestAsync(HttpContext.RequestAborted);
         Models = await _ollama.ListModelsAsync(HttpContext.RequestAborted);
+        AiTunnelChatModels = await LoadAiTunnelChatModelsAsync(HttpContext.RequestAborted);
         MachineModels = await _settings.GetMachineModelsAsync(HttpContext.RequestAborted);
         MonthlyPasswordSendDay = await _settings.GetMonthlyPasswordSendDayAsync(HttpContext.RequestAborted);
 
         if (fillInput)
         {
             Input.ChatProvider = await _settings.GetChatProviderAsync(HttpContext.RequestAborted);
-            Input.EmbeddingProvider = await _settings.GetEmbeddingProviderAsync(HttpContext.RequestAborted);
+            Input.EmbeddingProvider = EmbeddingRequest?.Provider ?? await _settings.GetEmbeddingProviderAsync(HttpContext.RequestAborted);
             Input.ChatModel = await _settings.GetChatModelAsync(HttpContext.RequestAborted);
-            Input.EmbeddingModel = await _settings.GetEmbeddingModelAsync(HttpContext.RequestAborted);
+            Input.EmbeddingModel = EmbeddingRequest?.Model ?? await _settings.GetEmbeddingModelAsync(HttpContext.RequestAborted);
             Input.UnreadEmailDelayMinutes = await _settings.GetUnreadEmailDelayMinutesAsync(HttpContext.RequestAborted);
             Input.StorageProvider = await _settings.GetStorageProviderAsync(HttpContext.RequestAborted);
+        }
+    }
+
+    private async Task<IReadOnlyList<string>> LoadAiTunnelChatModelsAsync(CancellationToken cancellationToken)
+    {
+        if (_cache.TryGetValue("AiTunnelChatModels", out IReadOnlyList<string>? cached) && cached is not null)
+            return cached;
+
+        try
+        {
+            using var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(5);
+            using var response = await client.GetAsync(
+                "https://api.aitunnel.ru/public/aitunnel/models/chat", cancellationToken);
+            response.EnsureSuccessStatusCode();
+            using var document = await JsonDocument.ParseAsync(
+                await response.Content.ReadAsStreamAsync(cancellationToken),
+                cancellationToken: cancellationToken);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return Array.Empty<string>();
+
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "auto" };
+            foreach (var model in document.RootElement.EnumerateObject())
+            {
+                names.Add(model.Name);
+                if (model.Value.ValueKind != JsonValueKind.Object
+                    || !model.Value.TryGetProperty("latest_aliases", out var aliases)
+                    || aliases.ValueKind != JsonValueKind.Array)
+                    continue;
+
+                foreach (var alias in aliases.EnumerateArray())
+                    if (alias.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(alias.GetString()))
+                        names.Add(alias.GetString()!);
+            }
+
+            var result = names.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+            _cache.Set("AiTunnelChatModels", (IReadOnlyList<string>)result, TimeSpan.FromMinutes(30));
+            return result;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            _logger.LogWarning(ex, "AITunnel chat model catalog could not be loaded.");
+            return Array.Empty<string>();
         }
     }
 

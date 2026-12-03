@@ -66,7 +66,7 @@
                                 <button class="btn-main" type="submit">@T("Save")</button>
                             </form>
                         </details>
-                        <form method="post" asp-page-handler="DeleteComponent" asp-route-id="@item.Id">
+                        <form method="post" asp-page-handler="DeleteComponent" asp-route-id="@item.Id" data-confirm-delete>
                             <button class="btn-secondary" type="submit" title="@T("DeleteCatalogHelp")">@T("Delete")</button>
                         </form>
                     </article>
@@ -106,7 +106,7 @@ else if (Model.Tab == "positions")
                         <button class="btn-main" type="submit">@T("Save")</button>
                     </form>
                 </details>
-                <form method="post" asp-page-handler="DeleteTemplate" asp-route-id="@item.Id">
+                <form method="post" asp-page-handler="DeleteTemplate" asp-route-id="@item.Id" data-confirm-delete>
                     <button class="btn-secondary" type="submit" title="@T("DeleteTemplateHelp")">@T("Delete")</button>
                 </form>
             </article>
@@ -159,7 +159,7 @@ else if (Model.Tab == "positions")
                                 <button class="btn-main" type="submit">@T("Save")</button>
                             </form>
                         </details>
-                        <form method="post" asp-page-handler="DeletePosition" asp-route-id="@item.Id">
+                        <form method="post" asp-page-handler="DeletePosition" asp-route-id="@item.Id" data-confirm-delete>
                             <button class="btn-secondary" type="submit" title="@T("DeleteCatalogHelp")">@T("Delete")</button>
                         </form>
                     </article>
@@ -199,19 +199,21 @@ else
             <div class="component-list">
                 @foreach (var seriesGroup in Model.Installations.GroupBy(x => Model.MachineSeries(x.MachinePosition.MachineModel), StringComparer.OrdinalIgnoreCase).OrderBy(x => x.Key))
                 {
-                    <details class="component-group"><summary>@seriesGroup.Key <span class="component-count">@seriesGroup.Count()</span></summary>
+                    <details class="component-group" open="@seriesGroup.Any(x => x.IsActive && x.Id == Model.EditInstallationId)" data-keep-open><summary>@seriesGroup.Key <span class="component-count">@seriesGroup.Count()</span></summary>
                     <div class="component-group-content">
                     @foreach (var modelGroup in seriesGroup.GroupBy(x => x.MachinePosition.MachineModel, StringComparer.OrdinalIgnoreCase).OrderBy(x => x.Key))
                     {
-                        <details class="component-group component-subgroup"><summary>@modelGroup.Key <span class="component-count">@modelGroup.Count()</span></summary>
+                        <details class="component-group component-subgroup" open="@modelGroup.Any(x => x.IsActive && x.Id == Model.EditInstallationId)" data-keep-open><summary>@modelGroup.Key <span class="component-count">@modelGroup.Count()</span></summary>
                         <div class="component-group-content">
                         @foreach (var item in modelGroup)
-                { <article class="component-item"><strong>@item.MachinePosition.MachineModel · @item.MachinePosition.Name</strong>
+                { <article class="component-item" id="installation-@item.Id"><strong>@item.MachinePosition.MachineModel · @item.MachinePosition.Name</strong>
                     <span>@item.ComponentModel.Manufacturer @item.ComponentModel.Series @item.ComponentModel.PartNumber</span>
                     <small>@(item.SpecificSerialNumber ?? item.Machine?.SerialNumber ?? (item.SerialFrom is null ? T("ModelDefault") : $"{item.SerialFrom:000}–{item.SerialTo:000}")) · @(item.IsActive ? (item.IsConfirmed ? T("ConfirmedData") : T("NeedsConfirmation")) : T("RetiredInstallation"))</small>
                     @if (item.IsActive)
                     {
-                        <details><summary data-help="@T("EditInstallationHelp")">@T("EditCatalogEntry")</summary>
+                        @if (Model.EditInstallationId == item.Id)
+                        {
+                            <a asp-page="/Admin/Components" asp-route-tab="configurations" asp-fragment="installation-@item.Id">@T("Cancel")</a>
                             <form method="post" asp-page-handler="UpdateInstallation" asp-route-id="@item.Id" class="component-form">
                                 <label data-help="@T("AssignmentComponentHelp")">@T("ComponentModel")<select name="EditAssignment.ComponentModelId" required>
                                     @foreach (var component in Model.Components.Where(x => !x.IsArchived || x.Id == item.ComponentModelId))
@@ -226,9 +228,14 @@ else
                                 <label class="component-check"><input name="EditAssignment.IsConfirmed" type="checkbox" value="true" checked="@item.IsConfirmed" /> @T("ConfirmedData")</label>
                                 <button class="btn-main" type="submit">@T("Save")</button>
                             </form>
-                        </details>
+                        }
+                        else
+                        {
+                            <a asp-page="/Admin/Components" asp-route-tab="configurations" asp-route-editInstallationId="@item.Id"
+                               asp-fragment="installation-@item.Id" title="@T("EditInstallationHelp")">@T("EditCatalogEntry")</a>
+                        }
                     }
-                    <form method="post" asp-page-handler="DeleteInstallation" asp-route-id="@item.Id">
+                    <form method="post" asp-page-handler="DeleteInstallation" asp-route-id="@item.Id" data-confirm-delete>
                         <button class="btn-secondary" type="submit" title="@T("DeleteCatalogHelp")">@T("Delete")</button>
                     </form>
                 </article> }

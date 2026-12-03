@@ -29,6 +29,8 @@ public class ComponentsModel(ApplicationDbContext db, SystemSettingsService sett
     public List<Machine> Machines { get; private set; } = [];
     public IReadOnlyList<string> MachineModels { get; private set; } = [];
 
+    [BindProperty(SupportsGet = true)] public int? EditInstallationId { get; set; }
+
     public async Task OnGetAsync(string tab = "models") => await LoadAsync(tab);
 
     public async Task<IActionResult> OnPostAddComponentAsync()
@@ -263,7 +265,10 @@ public class ComponentsModel(ApplicationDbContext db, SystemSettingsService sett
             || (EditAssignment.SerialFrom == null) != (EditAssignment.SerialTo == null)
             || serial != null && EditAssignment.SerialFrom != null
             || current.MachineId != null && (serial != null || EditAssignment.SerialFrom != null))
+        {
+            EditInstallationId = id;
             return await ErrorAsync("AssignmentInvalid", "configurations");
+        }
 
         var other = await db.ComponentInstallations.AsNoTracking()
             .Where(x => x.MachinePositionId == current.MachinePositionId && x.IsActive && x.Id != id)
@@ -275,7 +280,10 @@ public class ComponentsModel(ApplicationDbContext db, SystemSettingsService sett
                 && (EditAssignment.SerialFrom == null && x.SerialFrom == null
                     || EditAssignment.SerialFrom != null && x.SerialFrom != null
                         && x.SerialFrom <= EditAssignment.SerialTo && EditAssignment.SerialFrom <= x.SerialTo)))
+        {
+            EditInstallationId = id;
             return await ErrorAsync("AssignmentConflict", "configurations");
+        }
 
         current.IsActive = false;
         current.RetiredAt = DateTime.UtcNow;

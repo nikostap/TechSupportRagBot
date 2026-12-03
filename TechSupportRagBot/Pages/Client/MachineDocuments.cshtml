@@ -6,9 +6,9 @@
 }
 <section class="page-head"><div><p class="eyebrow"><a asp-page="/Client/Machines">@T("MyMachines")</a></p>
     <h1>@T("MachineDocumentation")</h1><p>@Model.Machine?.Name · @Model.Machine?.Model · @Model.Machine?.SerialNumber</p></div></section>
-<nav class="component-tabs" aria-label="@T("MyMachines")">
+<nav class="component-tabs" aria-label="@T("MyMachines")" data-group-filter data-filter-label="@T("FilterGroups")" data-filter-empty="@T("NoMatchingGroups")">
     @foreach (var machine in Model.AvailableMachines)
-    { <a class="@(machine.Id == Model.Machine?.Id ? "active" : "")" asp-page="/Client/MachineDocuments" asp-route-machineId="@machine.Id">@machine.Name</a> }
+    { <a class="@(machine.Id == Model.Machine?.Id ? "active" : "")" asp-page="/Client/MachineDocuments" asp-route-machineId="@machine.Id" data-group-choice data-group-search="@machine.Name @machine.Model @machine.SerialNumber" aria-current="@(machine.Id == Model.Machine?.Id ? "page" : null)">@machine.Name</a> }
 </nav>
 @if (Model.Documents.Count == 0)
 { <section class="panel"><p>@T("NoMachineDocuments")</p></section> }

@@ -18,6 +18,7 @@ public class ComponentDocumentsModel(
     private static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal)
     { "MachineManual", "ElectricalScheme", "PneumaticScheme", "ComponentManual", "ErrorCatalog", "SetupGuide" };
     [BindProperty] public DocumentInput Input { get; set; } = new();
+    [BindProperty(SupportsGet = true)] public int? EditDocumentId { get; set; }
     [BindProperty] public DocumentEditInput EditInput { get; set; } = new();
     [BindProperty] public IFormFile? PreparedReplacement { get; set; }
     public List<KnowledgeDocument> Documents { get; private set; } = [];
@@ -157,6 +158,7 @@ public class ComponentDocumentsModel(
         catch (InvalidDataException)
         {
             ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "PreparedManualInvalid"));
+            EditDocumentId = id;
             await LoadAsync();
             return Page();
         }
@@ -217,6 +219,7 @@ public class ComponentDocumentsModel(
             || modelNames.Any(x => !models.Contains(x, StringComparer.OrdinalIgnoreCase)))
         {
             ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "DocumentSelectionInvalid"));
+            EditDocumentId = id;
             await LoadAsync();
             return Page();
         }

@@ -1,8 +1,9 @@
-﻿using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting.StaticWebAssets;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -147,6 +148,9 @@ builder.Services.AddSingleton<PasswordRecoveryThrottle>();
 builder.Services.AddScoped<PasswordRecoveryService>();
 builder.Services.AddScoped<SystemSettingsService>();
 builder.Services.AddScoped<ResolvedTicketKnowledgeService>();
+builder.Services.AddScoped<TicketClosingService>();
+builder.Services.AddScoped<TicketWritingService>();
+builder.Services.AddScoped<TicketBotService>();
 builder.Services.AddScoped<QAService>();
 builder.Services.AddScoped<OperatorTimeTrackingService>();
 builder.Services.AddHttpClient<WorkCalendarService>(client => client.Timeout = TimeSpan.FromSeconds(20));
@@ -165,8 +169,11 @@ builder.Services.AddSingleton<PreparedManualService>();
 builder.Services.AddScoped<ApiUsageService>();
 builder.Services.AddScoped<IRagSearchService, RagSearchService>();
 builder.Services.AddHostedService<TicketAutoCloseService>();
+builder.Services.AddHostedService<TicketBotBackgroundService>();
 builder.Services.AddHostedService<VideoProcessingBackgroundService>();
 builder.Services.AddHostedService<DocumentIndexBackgroundService>();
+builder.Services.AddHostedService<QaIndexRetryBackgroundService>();
+builder.Services.AddHostedService<EmbeddingIndexBackgroundService>();
 builder.Services.AddHostedService<EmailNotificationBackgroundService>();
 
 var app = builder.Build();
@@ -244,6 +251,17 @@ app.Use(async (context, next) =>
     }
 });
 
+app.UseStatusCodePagesWithReExecute("/Identity/Account/AccessDenied");
+app.Use(async (context, next) =>
+{
+    await next();
+    var feature = context.Features.Get<IStatusCodePagesFeature>();
+    if (feature != null && (context.Response.StatusCode != StatusCodes.Status403Forbidden
+        || IsJsonRequest(context.Request) || context.Request.Path.StartsWithSegments("/api")
+        || context.Request.Path.StartsWithSegments("/hubs")))
+        feature.Enabled = false;
+});
+
 app.UseRouting();
 
 // Подключаем аутентификацию.
@@ -274,7 +292,9 @@ app.Use(async (context, next) =>
             if (!await access.IsAllowedAsync(context.User, permission, context.RequestAborted))
             {
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsync(UiText.T(context, "AccessDenied"), context.RequestAborted);
+                if (IsJsonRequest(context.Request))
+                    await context.Response.WriteAsJsonAsync(new { ok = false, error = UiText.T(context, "AccessDenied") },
+                        context.RequestAborted);
                 return;
             }
         }
@@ -290,6 +310,7 @@ app.Use(async (context, next) =>
         var path = context.Request.Path;
         var isAllowedPath = path.StartsWithSegments("/Identity/Account/ChangePassword")
             || path.StartsWithSegments("/Identity/Account/Logout")
+            || path.StartsWithSegments("/Identity/Account/AccessDenied")
             || path.StartsWithSegments("/css")
             || path.StartsWithSegments("/js")
             || path.StartsWithSegments("/lib")
@@ -348,3 +369,7 @@ using (var scope = app.Services.CreateScope())
 // Запускаем веб-приложение.
 app.Run();
 
+
+static bool IsJsonRequest(HttpRequest request) =>
+    request.Headers.Accept.ToString().Contains("application/json", StringComparison.OrdinalIgnoreCase)
+    || string.Equals(request.Headers.XRequestedWith, "XMLHttpRequest", StringComparison.OrdinalIgnoreCase);

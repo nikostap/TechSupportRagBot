@@ -14,11 +14,13 @@ public class AdminsModel : PageModel
 {
     private readonly UserManager<ApplicationUser> _userManager;
     private readonly AccountDeactivationService _deactivation;
+    private readonly AccessProfileService _access;
 
-    public AdminsModel(UserManager<ApplicationUser> userManager, AccountDeactivationService deactivation)
+    public AdminsModel(UserManager<ApplicationUser> userManager, AccountDeactivationService deactivation, AccessProfileService access)
     {
         _userManager = userManager;
         _deactivation = deactivation;
+        _access = access;
     }
 
     [BindProperty]
@@ -112,6 +114,14 @@ public class AdminsModel : PageModel
             return Page();
         }
 
+        if (profile != AccessProfileService.Administrator
+            && !await _access.CanRemoveAdministratorProfileAsync(user, HttpContext.RequestAborted))
+        {
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "KeepActiveAdministrator"));
+            await LoadAsync();
+            return Page();
+        }
+
         var existing = await _userManager.FindByNameAsync(input.UserName.Trim());
         if (existing != null && existing.Id != user.Id)
         {
@@ -160,6 +170,12 @@ public class AdminsModel : PageModel
         if (user != null && !await _userManager.IsInRoleAsync(user, "Client")
             && (!await _userManager.IsInRoleAsync(user, "Admin") || admins.Count > 1))
         {
+            if (!await _access.CanRemoveAdministratorProfileAsync(user, HttpContext.RequestAborted))
+            {
+                ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "KeepActiveAdministrator"));
+                await LoadAsync();
+                return Page();
+            }
             await _deactivation.DeactivateAsync(user);
         }
 

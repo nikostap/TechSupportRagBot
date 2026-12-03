@@ -70,16 +70,16 @@
                 @foreach (var user in Model.Admins)
                 {
                     <tr>
-                        <td>@user.FullName</td>
-                        <td><code>@user.UserName</code></td>
-                        <td>@user.Email</td>
-                        <td>@user.Position</td>
-                        <td>@TechSupportRagBot.Services.AccessProfileService.DisplayProfile(HttpContext, user.AccessProfile)</td>
-                        <td>@user.Gender</td>
-                        <td>@TechSupportRagBot.Services.UiText.LanguageName(HttpContext, user.Country)</td>
-                        <td class="table-actions">
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "FullName")">@user.FullName</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Username")"><code>@user.UserName</code></td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Email")">@user.Email</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Position")">@user.Position</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Profile")">@TechSupportRagBot.Services.AccessProfileService.DisplayProfile(HttpContext, user.AccessProfile)</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Gender")">@user.Gender</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Language")">@TechSupportRagBot.Services.UiText.LanguageName(HttpContext, user.Country)</td>
+                        <td data-label="@TechSupportRagBot.Services.UiText.T(HttpContext, "Actions")" class="table-actions">
                             <a class="btn-secondary as-link" asp-page="/Admin/UserProfile" asp-route-id="@user.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "Profile")</a>
-                            <form method="post" asp-page-handler="Delete" asp-route-id="@user.Id" class="row-action">
+                            <form method="post" asp-page-handler="Delete" asp-route-id="@user.Id" class="row-action" data-confirm-delete>
                                 <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeactivateUser")</button>
                             </form>
                         </td>

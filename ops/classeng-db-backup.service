@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up Class Engineering PostgreSQL and Qdrant databases
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/classeng-support/app/ops/backup-databases.sh
+TimeoutStartSec=30min

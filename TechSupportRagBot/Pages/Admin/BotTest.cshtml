@@ -66,7 +66,7 @@
                                 <ol>
                                     @foreach (var step in turn.Trace)
                                     {
-                                        <li><strong>@TechSupportRagBot.Services.UiText.T(HttpContext, step.Key)</strong>@if (!string.IsNullOrWhiteSpace(step.Detail)) { <span>: @step.Detail</span> }</li>
+                                        <li><strong>@TechSupportRagBot.Services.UiText.T(HttpContext, step.Key)</strong>@if (!string.IsNullOrWhiteSpace(step.Detail)) { <span class="@(step.Key is "BotTraceClassifierInput" or "BotTraceClassifierResponse" ? "bot-trace-payload" : null)">: @step.Detail</span> }</li>
                                     }
                                 </ol>
                             </details>
@@ -88,6 +88,10 @@
                                     {
                                         <div class="video-card"><video src="@mediaUrl" controls preload="metadata"></video><span>@media.OriginalFileName</span></div>
                                     }
+                                    else
+                                    {
+                                        <a href="@mediaUrl" target="_blank">@media.OriginalFileName</a>
+                                    }
                                 }
                             </div>
                         }
@@ -108,7 +112,7 @@
         </div>
     </form>
     <p id="botTestRequestError" class="alert-warning" role="alert" hidden>@TechSupportRagBot.Services.UiText.T(HttpContext, "BotTestRequestFailed")</p>
-    <form id="botTestClearForm" method="post" asp-page-handler="Clear">
+    <form id="botTestClearForm" method="post" asp-page-handler="Clear" data-confirm-delete>
         <input type="hidden" name="Input.MachineId" value="@Model.Input.MachineId" />
         <input type="hidden" name="Input.Language" value="@Model.Input.Language" />
         <input type="hidden" name="Input.ChatMode" value="true" />
@@ -130,7 +134,7 @@
                     <ol>
                         @foreach (var step in Model.BotAnswer.DecisionSteps)
                         {
-                            <li><strong>@TechSupportRagBot.Services.UiText.T(HttpContext, step.Key)</strong>@if (!string.IsNullOrWhiteSpace(step.Detail)) { <span>: @step.Detail</span> }</li>
+                            <li><strong>@TechSupportRagBot.Services.UiText.T(HttpContext, step.Key)</strong>@if (!string.IsNullOrWhiteSpace(step.Detail)) { <span class="@(step.Key is "BotTraceClassifierInput" or "BotTraceClassifierResponse" ? "bot-trace-payload" : null)">: @step.Detail</span> }</li>
                         }
                     </ol>
                 </details>
@@ -142,7 +146,7 @@
             @if (Model.BotAnswer.Media.Count > 0)
             {
                 <div class="attachments">
-                @foreach (var media in Model.BotAnswer.Media.Take(12))
+                @foreach (var media in Model.BotAnswer.Media)
                 {
                     var mediaUrl = $"/attachments/{media.PublicId:D}";
                     if (media.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
@@ -154,6 +158,10 @@
                     else if (media.ContentType.StartsWith("video/", StringComparison.OrdinalIgnoreCase))
                     {
                         <div class="video-card"><video src="@mediaUrl" controls preload="metadata"></video><span>@media.OriginalFileName</span></div>
+                    }
+                    else
+                    {
+                        <a href="@mediaUrl" target="_blank">@media.OriginalFileName</a>
                     }
                 }
                 </div>
@@ -384,6 +392,7 @@
                     item.appendChild(label);
                     if (step.detail) {
                         const detail = document.createElement("span");
+                        if (step.multiline) detail.classList.add("bot-trace-payload");
                         detail.textContent = `: ${step.detail}`;
                         item.appendChild(detail);
                     }
@@ -398,7 +407,7 @@
             window.jQuery?.(botTestForm).data("validator")?.resetForm();
 
             const controller = new AbortController();
-            const timeout = setTimeout(() => controller.abort(), 120000);
+            const timeout = setTimeout(() => controller.abort(), 480000);
             try {
                 const response = await fetch(botTestForm.action, {
                     method: "POST",

@@ -47,7 +47,7 @@
         <div class="component-list">
         @foreach (var item in Model.Documents)
         {
-            <article class="component-item"><strong>@(item.Title ?? item.OriginalFileName)</strong>
+            <article class="component-item" id="document-@item.Id"><strong>@(item.Title ?? item.OriginalFileName)</strong>
                 <span>@T(item.DocumentKind) · @(item.AppliesToAllMachines ? T("AllMachines") : item.Targets.Count > 0 ? string.Join(", ", item.Targets.Select(x => x.MachineModel ?? Model.Machines.FirstOrDefault(m => m.Id == x.MachineId)?.Name ?? "")) : item.ComponentModel == null ? item.MachineModel : $"{item.ComponentModel.Manufacturer} {item.ComponentModel.PartNumber}")</span>
                 <small>@(item.Status == "Retired" ? T("RetiredDocument") : item.ClientDownloadAllowed ? T("PublishedForClients") : T("NeedsConfirmation"))</small>
                 @if (item.PreparedFilePath != null)
@@ -63,9 +63,18 @@
                         <small data-index-error>@(item.IndexErrorCode == null ? "" : T(item.IndexErrorCode))</small>
                     }
                 </div>
-                @if (!item.ClientDownloadAllowed && item.Status != "Retired")
+                @if (!item.ClientDownloadAllowed && item.Status != "Retired" &&
+                    item.IndexStatus is not (TechSupportRagBot.Models.DocumentIndexStates.Queued or TechSupportRagBot.Models.DocumentIndexStates.Processing))
                 {
-                    @if (Model.CanPublish && item.IndexStatus is not (TechSupportRagBot.Models.DocumentIndexStates.Queued or TechSupportRagBot.Models.DocumentIndexStates.Processing))
+                    @if (Model.EditDocumentId != item.Id)
+                    {
+                        <a asp-page="/Admin/ComponentDocuments" asp-route-editDocumentId="@item.Id" asp-fragment="document-@item.Id"
+                           title="@T("DocumentEditHelp")">@T("EditCatalogEntry")</a>
+                    }
+                    else
+                    {
+                    <a asp-page="/Admin/ComponentDocuments" asp-fragment="document-@item.Id">@T("Cancel")</a>
+                    @if (Model.CanPublish)
                     {
                         <details><summary>@T("AttachPreparedManual")</summary>
                             <form method="post" enctype="multipart/form-data" asp-page-handler="UploadPrepared" asp-route-id="@item.Id" class="component-form">
@@ -74,7 +83,7 @@
                             </form>
                         </details>
                     }
-                    <details><summary data-help="@T("DocumentEditHelp")">@T("EditCatalogEntry")</summary>
+
                         <form method="post" asp-page-handler="Update" asp-route-id="@item.Id" class="component-form">
                             <label>@T("Name")<input name="EditInput.Title" value="@item.Title" /></label>
                             <label>@T("DocumentKind")<select name="EditInput.DocumentKind" required>
@@ -92,9 +101,9 @@
                             </select></label>
                             <button class="btn-main" type="submit">@T("Save")</button>
                         </form>
-                    </details>
+                    }
                 }
-                <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id">
+                <form method="post" asp-page-handler="Delete" asp-route-id="@item.Id" data-confirm-delete>
                     <button class="btn-secondary" type="submit" title="@T("DeleteDocumentHelp")">@T("Delete")</button>
                 </form>
                 @if (Model.CanPublish)

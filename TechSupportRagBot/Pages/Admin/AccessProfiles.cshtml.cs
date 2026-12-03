@@ -38,6 +38,14 @@ public class AccessProfilesModel : PageModel
             }
         }
 
+        if (!existing.Any(profile => profile.Key == AccessProfileService.Administrator
+                && profile.Permissions.GetValueOrDefault("AccessProfiles")))
+        {
+            ModelState.AddModelError(string.Empty, UiText.T(HttpContext, "AccessProfilesKeepAdministrator"));
+            Profiles = await _access.GetProfilesAsync(HttpContext.RequestAborted);
+            return Page();
+        }
+
         await _access.SaveProfilesAsync(existing, HttpContext.RequestAborted);
         Profiles = existing;
         StatusMessage = TechSupportRagBot.Services.UiText.T(HttpContext, "AccessProfilesSaved");

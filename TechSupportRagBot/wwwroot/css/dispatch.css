@@ -305,3 +305,164 @@
 .document-target-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 12px; }
 .document-target-list label { display: flex; align-items: center; gap: 9px; min-width: 0; margin: 0; font-size: 12px; font-weight: 400; overflow-wrap: anywhere; }
 .component-form .document-target-list input { width: auto; min-height: auto; margin: 0; }
+
+.dispatch-theme .qa-pagination { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:16px; }
+.dispatch-theme .chat-history-button { align-self:flex-start; margin-block:0 10px; }
+
+@media (max-width: 760px) {
+  .dispatch-theme .access-profiles-table :is(th,td):first-child {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+  }
+  .dispatch-theme .access-profiles-table td:first-child { background: var(--dispatch-sticky-cell, #fff); }
+  [data-theme="dark"] .dispatch-theme .access-profiles-table td:first-child,
+  .dispatch-theme[data-theme="dark"] .access-profiles-table td:first-child { --dispatch-sticky-cell: #1c2c35; }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) {
+    display: block;
+    min-width: 0;
+    table-layout: auto;
+  }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) tbody,
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) tr { display: block; }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) tr + tr { border-top: 2px solid currentColor; }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) td[data-label] {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+    gap: 8px;
+    width: auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .dispatch-theme :is(.client-accounts-table,.client-machine-settings-table,.license-table,.employee-accounts-table,.time-report-table,.client-recent-ticket-table) td[data-label]::before {
+    content: attr(data-label);
+    font-weight: 600;
+  }
+  .dispatch-theme :is(.client-accounts-table,.license-table,.employee-accounts-table,.client-recent-ticket-table) td[data-label]:last-child { display: block; }
+  .dispatch-theme :is(.client-accounts-table,.license-table,.employee-accounts-table,.client-recent-ticket-table) td[data-label]:last-child::before { display: none; }
+  .dispatch-theme :is(.license-row-actions,.client-accounts-table .table-actions,.employee-accounts-table .table-actions) {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  .dispatch-theme :is(.license-row-actions,.client-accounts-table .table-actions,.employee-accounts-table .table-actions) button { white-space: normal; }
+}
+
+.dispatch-theme .client-license-table { min-width: 0; }
+.dispatch-theme .client-license-table td:last-child { min-width: 0; }
+.dispatch-theme .license-state { width: fit-content; white-space: normal; }
+.dispatch-theme .license-state[data-license-state="LicenseExpired"] {
+  color: #911e2b;
+  background: #fde8ec;
+}
+.dispatch-theme .license-state[data-license-state="LicenseInForce"] {
+  color: #205542;
+  background: #dff2e9;
+}
+@media (max-width: 760px) {
+  .dispatch-theme .client-license-table td[data-label]:last-child { display: grid; }
+  .dispatch-theme .client-license-table td[data-label]:last-child::before { display: block; }
+}
+
+/* Long group lists use a bounded chooser on desktop and mobile. */
+.dispatch-theme :is(.focus-list-nav,.tickets-client-nav,.component-tabs).group-filter-ready {
+  display: block;
+  position: static;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.dispatch-theme .group-filter-input { width: 100%; min-width: 0; margin-block: 4px 8px; }
+.dispatch-theme .group-filter-choices { max-height: min(55vh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
+.dispatch-theme .group-filter-ready .group-filter-choices > :is(a,button) {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.dispatch-theme .group-filter-ready [hidden] { display: none !important; }
+.dispatch-theme .group-filter-empty { margin: 8px 0; }
+.dispatch-theme .tickets-client-button { text-decoration: none; }
+.dispatch-theme .ticket-machine-filter, .dispatch-theme .audit-list-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block: 12px;
+}
+.dispatch-theme .ticket-machine-filter select { width: auto; max-width: 100%; min-width: 0; }
+.dispatch-theme :is(.ticket-card-main > div,.ticket-card-main h3,.ticket-card-main p,.component-list,.component-item,.component-item > div,.component-group > summary) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dispatch-theme .ticket-card-main > .status-pill { flex-shrink: 0; }
+
+@media (max-width: 760px) {
+  .dispatch-theme .group-filter-choices { max-height: 10rem; }
+}
+
+.dispatch-theme :is(.tickets-client-heading,.tickets-machine-heading) > div { min-width: 0; overflow-wrap: anywhere; }
+.dispatch-theme :is(.tickets-ticket-ident small,.tickets-machine-detail,.tickets-ticket-facts,.operator-chip span) { overflow-wrap: anywhere; }
+.dispatch-theme :is(.tickets-client-total,.tickets-machine-count) { flex-shrink: 0; }
+.dispatch-theme .ticket-machine-filter select { flex: 1 1 14rem; }
+.dispatch-theme .component-list { grid-template-columns: minmax(0, 1fr); }
+
+.dispatch-theme #qa-entries-section { scroll-margin-top: 78px; }
+.dispatch-theme .qa-group-nav a { text-decoration: none; }
+.dispatch-theme .qa-group-nav .qa-nav-model > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+  margin: 4px 0;
+  padding: 7px;
+  cursor: pointer;
+}
+.dispatch-theme .qa-nav-model > summary::before { content: "›"; }
+.dispatch-theme .qa-nav-model[open] > summary::before { transform: rotate(90deg); }
+.dispatch-theme .qa-nav-model > summary .focus-list-count { margin-inline-start: auto; }
+.dispatch-theme .qa-nav-model > .focus-list-button { max-width: none; width: 100%; }
+.dispatch-theme .qa-group-nav.group-filter-ready { overflow-y: auto; }
+.dispatch-theme .qa-group-nav .group-filter-choices { max-height: none; overflow: visible; }
+.dispatch-theme .qa-list-frame {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--panel-solid);
+}
+.dispatch-theme .qa-workspace .qa-list {
+  align-content: start;
+  padding: 12px;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.dispatch-theme .qa-list [data-qa-flat="true"] { display: grid; gap: 10px; min-width: 0; }
+.dispatch-theme .qa-workspace [hidden] { display: none !important; }
+.dispatch-theme .qa-load-status { padding: 12px 0; }
+.dispatch-theme .focus-qa-list .qa-group-summary { cursor: pointer; }
+
+@media (max-width: 900px) {
+  .dispatch-theme .qa-workspace { --qa-column-height: clamp(15rem, 44dvh, 27rem); }
+  .dispatch-theme .qa-list-frame, .dispatch-theme .qa-workspace .qa-group-nav {
+    height: var(--qa-column-height);
+  }
+  .dispatch-theme .qa-workspace .qa-group-nav {
+    position: static;
+    display: block;
+    overflow: auto;
+    white-space: normal;
+  }
+}

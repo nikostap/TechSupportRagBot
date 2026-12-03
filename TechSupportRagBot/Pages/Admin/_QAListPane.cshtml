@@ -1,0 +1,16 @@
+@model TechSupportRagBot.Pages.Admin.QAModel
+@{
+    string Text(string key) => TechSupportRagBot.Services.UiText.T(Context, key);
+}
+<div class="qa-list focus-list-pane focus-qa-list" id="qa-entry-list" data-qa-group-key="@Model.GroupKey" role="region" aria-label="@Text("QAEntries")" tabindex="0">
+    @if (Model.Entries.Count > 0)
+    {
+        <partial name="_QAEntriesBatch" model="Model" />
+    }
+    else
+    {
+        <p class="muted">@Text(!Model.ShowEntries && Model.Groups.Count > 0 ? "QAChooseGroup" : "QANoMatchingEntries")</p>
+    }
+    <div class="qa-load-status" role="status" data-qa-load-status hidden>@Text("QALoading")</div>
+    <button type="button" class="btn-secondary" data-qa-load-retry hidden>@Text("QARetryLoad")</button>
+</div>

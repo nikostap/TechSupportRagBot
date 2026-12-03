@@ -105,7 +105,7 @@
                                     <button class="btn-secondary" type="submit" asp-page-handler="SaveDraft" asp-route-id="@answer.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "SaveDraft")</button>
                                     <button class="btn-main" type="submit" asp-page-handler="Index" asp-route-id="@answer.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "ConfirmAndIndex")</button>
                                     <a class="btn-secondary" asp-page="/Operator/Ticket" asp-route-id="@answer.TicketId">@TechSupportRagBot.Services.UiText.T(HttpContext, "OpenSourceChat")</a>
-                                    <button class="btn-danger" type="submit" asp-page-handler="DeleteDraft" asp-route-id="@answer.Id">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteDraft")</button>
+                                    <button class="btn-danger" type="submit" asp-page-handler="DeleteDraft" asp-route-id="@answer.Id" data-confirm-delete>@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteDraft")</button>
                                 </div>
                             </form>
                         }
@@ -169,7 +169,7 @@
                                       asp-route-PageNumber="@Model.PageNumber"
                                       asp-route-PageSize="@Model.PageSize"
                                       class="row-action"
-                                      onsubmit="return confirm(this.dataset.confirmMessage);" data-confirm-message="@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteIndexedChatConfirm")">
+                                      data-confirm-message="@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteIndexedChatConfirm")" data-confirm-delete>
                                     <button class="btn-danger" type="submit">@TechSupportRagBot.Services.UiText.T(HttpContext, "DeleteFromIndex")</button>
                                 </form>
                             }

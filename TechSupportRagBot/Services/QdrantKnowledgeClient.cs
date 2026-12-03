@@ -9,26 +9,33 @@ public class QdrantKnowledgeClient
 {
     private readonly HttpClient _httpClient;
     private readonly RagOptions _options;
+    private readonly SystemSettingsService? _settings;
     private readonly ILogger<QdrantKnowledgeClient> _logger;
 
     public QdrantKnowledgeClient(
         HttpClient httpClient,
         Microsoft.Extensions.Options.IOptions<RagOptions> options,
-        ILogger<QdrantKnowledgeClient> logger)
+        ILogger<QdrantKnowledgeClient> logger, SystemSettingsService? settings = null)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _logger = logger;
+        _settings = settings;
     }
 
-    public async Task<bool> UpsertAsync(KnowledgeChunk chunk, float[] vector, string source, CancellationToken cancellationToken = default)
+    private async Task<string> CollectionAsync(CancellationToken token) =>
+        _settings == null ? _options.CollectionName : (await _settings.GetEmbeddingIndexAsync(token)).Collection;
+
+    public async Task<bool> UpsertAsync(KnowledgeChunk chunk, float[] vector, string source,
+        CancellationToken cancellationToken = default, string? targetCollection = null)
     {
         try
         {
-            await EnsureCollectionAsync(vector.Length, cancellationToken);
+            var collection = targetCollection ?? await CollectionAsync(cancellationToken);
+            if (targetCollection == null) await EnsureCollectionAsync(collection, vector.Length, cancellationToken);
 
             var pointId = string.IsNullOrWhiteSpace(chunk.QdrantPointId)
-                ? Guid.NewGuid().ToString()
+                ? new Guid(chunk.Id, 0, 0, new byte[8]).ToString()
                 : chunk.QdrantPointId;
 
             var payload = new
@@ -78,7 +85,7 @@ public class QdrantKnowledgeClient
             };
 
             var response = await _httpClient.PutAsJsonAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}/points?wait=true",
+                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{collection}/points?wait=true",
                 payload,
                 cancellationToken);
 
@@ -116,7 +123,7 @@ public class QdrantKnowledgeClient
             };
 
             var response = await _httpClient.PostAsJsonAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}/points/search",
+                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{await CollectionAsync(cancellationToken)}/points/search",
                 request,
                 cancellationToken);
 
@@ -148,9 +155,14 @@ public class QdrantKnowledgeClient
     }
 
     public async Task<IReadOnlyList<QdrantDenseSearchHit>> DenseSearchAsync(
+        float[] vector, RagSearchRequest request, CancellationToken cancellationToken = default) =>
+        await TryDenseSearchAsync(vector, request, cancellationToken) ?? Array.Empty<QdrantDenseSearchHit>();
+
+    public async Task<IReadOnlyList<QdrantDenseSearchHit>?> TryDenseSearchAsync(
         float[] vector,
         RagSearchRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<int>? applicableDocumentIds = null)
     {
         try
         {
@@ -165,21 +177,34 @@ public class QdrantKnowledgeClient
             // проверяются после dense-поиска. Точный фильтр здесь исключал QA,
             // заданные только для модели, а также глобальные QA без модели.
 
+            object? filter = filterItems.Count == 0 ? null : new { should = filterItems };
+            if (applicableDocumentIds != null)
+            {
+                var qaFilter = new
+                {
+                    must = new[] { new { key = "source", match = new { value = "QA" } } },
+                    should = filterItems.Count == 0 ? null : filterItems
+                };
+                filter = applicableDocumentIds.Count == 0 ? qaFilter : new
+                {
+                    should = new object[]
+                    {
+                        qaFilter,
+                        new { key = "documentId", match = new { any = applicableDocumentIds } }
+                    }
+                };
+            }
+
             var payload = new
             {
                 vector,
                 limit = request.DenseTopK,
                 with_payload = true,
-                filter = filterItems.Count == 0
-                    ? null
-                    : new
-                    {
-                        should = filterItems
-                    }
+                filter
             };
 
-            var response = await _httpClient.PostAsJsonAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}/points/search",
+            using var response = await _httpClient.PostAsJsonAsync(
+                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{await CollectionAsync(cancellationToken)}/points/search",
                 payload,
                 cancellationToken);
 
@@ -190,39 +215,41 @@ public class QdrantKnowledgeClient
                     "Qdrant dense search failed. Status={StatusCode}, Body={Body}",
                     (int)response.StatusCode,
                     error);
-                return Array.Empty<QdrantDenseSearchHit>();
+                return null;
             }
 
             var json = await response.Content.ReadAsStringAsync(cancellationToken);
             using var document = JsonDocument.Parse(json);
-            if (!document.RootElement.TryGetProperty("result", out var result))
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Array)
             {
-                return Array.Empty<QdrantDenseSearchHit>();
+                return null;
             }
 
             var hits = new List<QdrantDenseSearchHit>();
             foreach (var item in result.EnumerateArray())
             {
-                if (!item.TryGetProperty("payload", out var hitPayload)
+                if (item.ValueKind != JsonValueKind.Object
+                    || !item.TryGetProperty("payload", out var hitPayload) || hitPayload.ValueKind != JsonValueKind.Object
                     || !hitPayload.TryGetProperty("chunkId", out var chunkIdElement)
-                    || !chunkIdElement.TryGetInt32(out var chunkId))
+                    || chunkIdElement.ValueKind != JsonValueKind.Number || !chunkIdElement.TryGetInt32(out var chunkId))
                 {
                     continue;
                 }
 
-                var score = item.TryGetProperty("score", out var scoreElement)
-                    ? scoreElement.GetDouble()
-                    : 0;
+                var score = item.TryGetProperty("score", out var scoreElement) && scoreElement.ValueKind == JsonValueKind.Number
+                    && scoreElement.TryGetDouble(out var parsedScore) ? parsedScore : 0;
 
                 hits.Add(new QdrantDenseSearchHit(chunkId, score));
             }
 
-            return hits;
+            return hits.Count == 0 && result.GetArrayLength() > 0 ? null : hits;
         }
-        catch
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException or JsonException)
         {
-            // Если Qdrant временно недоступен, гибридный поиск продолжит работу через FTS5.
-            return Array.Empty<QdrantDenseSearchHit>();
+            cancellationToken.ThrowIfCancellationRequested();
+            _logger.LogWarning(ex, "Qdrant dense search request failed.");
+            return null;
         }
     }
 
@@ -242,7 +269,7 @@ public class QdrantKnowledgeClient
         try
         {
             await _httpClient.PostAsJsonAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}/points/delete?wait=true",
+                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{await CollectionAsync(cancellationToken)}/points/delete?wait=true",
                 new { points = ids },
                 cancellationToken);
         }
@@ -257,7 +284,7 @@ public class QdrantKnowledgeClient
         try
         {
             var response = await _httpClient.GetAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}",
+                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{await CollectionAsync(cancellationToken)}",
                 cancellationToken);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -284,37 +311,25 @@ public class QdrantKnowledgeClient
         }
     }
 
-    public async Task<bool> RecreateCollectionAsync(int vectorSize, CancellationToken cancellationToken = default)
+    public async Task<bool> CreateCollectionAsync(string collection, int vectorSize, CancellationToken cancellationToken)
     {
-        try
-        {
-            await _httpClient.DeleteAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}",
-                cancellationToken);
-            var response = await _httpClient.PutAsJsonAsync(
-                $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}",
-                new { vectors = new { size = vectorSize, distance = "Cosine" } },
-                cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogError(
-                    "Could not recreate Qdrant collection. VectorSize={VectorSize}, Status={Status}",
-                    vectorSize,
-                    (int)response.StatusCode);
-            }
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Could not recreate Qdrant collection with vector size {VectorSize}.", vectorSize);
-            return false;
-        }
+        using var response = await _httpClient.PutAsJsonAsync(
+            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{collection}",
+            new { vectors = new { size = vectorSize, distance = "Cosine" } }, cancellationToken);
+        return response.IsSuccessStatusCode;
     }
 
-    private async Task EnsureCollectionAsync(int vectorSize, CancellationToken cancellationToken)
+    public async Task DeleteCollectionAsync(string collection, CancellationToken cancellationToken)
+    {
+        using var response = await _httpClient.DeleteAsync(
+            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{collection}", cancellationToken);
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task EnsureCollectionAsync(string collection, int vectorSize, CancellationToken cancellationToken)
     {
         var response = await _httpClient.GetAsync(
-            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}",
+            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{collection}",
             cancellationToken);
 
         if (response.IsSuccessStatusCode)
@@ -323,7 +338,7 @@ public class QdrantKnowledgeClient
         }
 
         await _httpClient.PutAsJsonAsync(
-            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{_options.CollectionName}",
+            $"{_options.QdrantBaseUrl.TrimEnd('/')}/collections/{collection}",
             new
             {
                 vectors = new

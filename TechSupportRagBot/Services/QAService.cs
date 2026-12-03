@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml.Packaging;
@@ -302,6 +302,27 @@ public class QAService
         return true;
     }
 
+    internal async Task RetryVectorAsync(int id, CancellationToken cancellationToken)
+    {
+        if (!await _db.QAEntries.AnyAsync(x => x.Id == id && x.Status == QAEntryStatuses.Verified, cancellationToken))
+            return;
+        var chunk = await _db.KnowledgeChunks.AsNoTracking().Where(x => x.QAEntryId == id)
+            .OrderByDescending(x => x.Id).FirstOrDefaultAsync(cancellationToken);
+        if (chunk == null)
+        {
+            await ReindexAsync(id, cancellationToken);
+            return;
+        }
+        if (!string.IsNullOrEmpty(chunk.QdrantPointId)) return;
+
+        await _fts.UpsertChunkAsync(chunk, cancellationToken);
+        var vector = await _ollama.EmbedAsync(chunk.Text, cancellationToken, ApiUsageCategories.Vectorization);
+        if (vector == null || !await _qdrant.UpsertAsync(chunk, vector, "QA", cancellationToken)) return;
+        var updated = await _db.KnowledgeChunks.Where(x => x.Id == chunk.Id && x.QAEntry!.Status == QAEntryStatuses.Verified)
+            .ExecuteUpdateAsync(change => change.SetProperty(x => x.QdrantPointId, chunk.QdrantPointId), cancellationToken);
+        if (updated == 0) await _qdrant.DeletePointsAsync([chunk.QdrantPointId], cancellationToken);
+    }
+
     public async Task<IReadOnlyList<int>> SearchSimilarIdsAsync(
         string query,
         string? machineModel,
@@ -421,6 +442,8 @@ public class QAService
             NodeName = input.NodeName,
             Category = input.Category,
             ProblemType = input.ProblemType,
+            Scope = input.Scope,
+            ComponentModelId = input.ComponentModelId,
             Status = input.Status,
             Source = input.Source
         };

@@ -132,9 +132,9 @@ public sealed class ResolvedTicketKnowledgeService
 
     private static ResolvedTicketKnowledge Fallback(Ticket ticket, IReadOnlyList<ChatMessage> messages)
     {
-        var question = messages.Where(x => x.AuthorUserId == ticket.ClientUserId && !string.IsNullOrWhiteSpace(x.Text))
+        var question = messages.Where(x => !x.IsBotMessage && IsClientMessage(ticket, x) && !string.IsNullOrWhiteSpace(x.Text))
             .OrderBy(x => x.CreatedAt).Select(x => x.Text.Trim()).FirstOrDefault() ?? ticket.Title;
-        var answer = messages.Where(x => x.AuthorUserId != ticket.ClientUserId && !x.IsBotMessage && !string.IsNullOrWhiteSpace(x.Text))
+        var answer = messages.Where(x => !IsClientMessage(ticket, x) && !x.IsBotMessage && !string.IsNullOrWhiteSpace(x.Text))
             .OrderByDescending(x => x.CreatedAt).Select(x => x.Text.Trim()).FirstOrDefault()
             ?? "Решение не удалось выделить автоматически; требуется ручная проверка.";
         return new(ticket.Title, question, answer, null, "Решённые обращения", null, null, null, 0, ["Использовано резервное извлечение."]);
@@ -142,7 +142,11 @@ public sealed class ResolvedTicketKnowledgeService
 
     private static string Role(Ticket ticket, ChatMessage message) => message.IsBotMessage
         ? "Бот"
-        : message.AuthorUserId == ticket.ClientUserId ? "Клиент" : "Оператор";
+        : IsClientMessage(ticket, message) ? "Клиент" : "Оператор";
+
+    internal static bool IsClientMessage(Ticket ticket, ChatMessage message) =>
+        message.AuthorUserId == ticket.ClientUserId
+        || (ticket.ClientUser?.ClientId is int clientId && message.AuthorUser?.ClientId == clientId);
 
     private static string Trim(string text, int max) => text.Length <= max ? text : text[..max] + "…";
     private static string Normalize(string text) => Regex.Replace(text.ToLowerInvariant(), @"\s+", " ").Trim();

@@ -1,0 +1,20 @@
+@page
+@model TechSupportRagBot.Areas.Identity.Pages.Account.LogoutModel
+@using TechSupportRagBot.Services
+@{
+    ViewData["Title"] = UiText.T(HttpContext, "Logout");
+}
+<section class="panel narrow">
+    <h1>@UiText.T(HttpContext, "Logout")</h1>
+    @if (User.Identity?.IsAuthenticated == true)
+    {
+        <form method="post">
+            <button class="btn-main" type="submit">@UiText.T(HttpContext, "Logout")</button>
+        </form>
+    }
+    else
+    {
+        <p>@UiText.T(HttpContext, "SignedOut")</p>
+        <a class="btn-secondary as-link" asp-area="" asp-page="/Index">@UiText.T(HttpContext, "ReturnHome")</a>
+    }
+</section>

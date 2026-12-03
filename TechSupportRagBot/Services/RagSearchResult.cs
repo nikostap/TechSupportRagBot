@@ -15,6 +15,12 @@ public class RagSearchResult
 
     public string? Warning { get; set; }
 
+    public bool IsTemporarilyUnavailable { get; init; }
+
+    public int FailedEmbeddingAttempts { get; init; }
+
+    public int FailedVectorSearchAttempts { get; init; }
+
     public IReadOnlyList<ResolvedPositionMatch> MatchedPositions { get; set; } = Array.Empty<ResolvedPositionMatch>();
 
     public RagSearchDebugInfo Debug { get; set; } = new();
@@ -29,6 +35,8 @@ public class RagSearchDebugInfo
     public string NormalizedQuery { get; set; } = string.Empty;
 
     public string QueryIntent { get; set; } = "GeneralKnowledge";
+
+    public IReadOnlyList<int> ApplicableDocumentIds { get; set; } = [];
 
     public IReadOnlyList<RagSearchDebugHit> VectorHits { get; set; } = Array.Empty<RagSearchDebugHit>();
 

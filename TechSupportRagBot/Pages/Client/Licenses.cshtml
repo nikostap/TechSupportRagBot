@@ -1,0 +1,54 @@
+@page
+@model TechSupportRagBot.Pages.Client.LicensesModel
+@using TechSupportRagBot.Services
+@{
+    ViewData["Title"] = UiText.T(HttpContext, "MyLicenses");
+}
+
+<section class="page-head">
+    <div>
+        <p class="eyebrow">@UiText.T(HttpContext, "Access")</p>
+        <h1>@UiText.T(HttpContext, "MyLicenses")</h1>
+    </div>
+    <a class="btn-main as-link" asp-page="/Client/Activate">@UiText.T(HttpContext, "ActivateKey")</a>
+</section>
+
+<nav class="component-tabs" aria-label="@UiText.T(HttpContext, "Licenses")">
+    <a class="@(!Model.Archive ? "active" : null)" aria-current="@(!Model.Archive ? "page" : null)" asp-page="/Client/Licenses">@UiText.T(HttpContext, "CurrentLicenses")</a>
+    <a class="@(Model.Archive ? "active" : null)" aria-current="@(Model.Archive ? "page" : null)" asp-page="/Client/Licenses" asp-route-Archive="true">@UiText.T(HttpContext, "ArchivedLicenses")</a>
+</nav>
+
+<section class="panel">
+    <h2>@UiText.T(HttpContext, Model.Archive ? "ArchivedLicenses" : "CurrentLicenses")</h2>
+    @if (Model.Licenses.Count == 0)
+    {
+        <p class="muted">@UiText.T(HttpContext, Model.Archive ? "NoArchivedLicenses" : "NoCurrentLicenses")</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="license-table client-license-table">
+                <thead>
+                    <tr>
+                        <th>@UiText.T(HttpContext, "Machine")</th>
+                        <th>@UiText.T(HttpContext, "SerialNumber")</th>
+                        <th>@UiText.T(HttpContext, "ExpiresAt")</th>
+                        <th>@UiText.T(HttpContext, "Status")</th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var license in Model.Licenses)
+                {
+                    var status = LicenseLifecycle.StatusKey(license, Model.Now);
+                    <tr>
+                        <td data-label="@UiText.T(HttpContext, "Machine")">@license.Machine?.Name</td>
+                        <td data-label="@UiText.T(HttpContext, "SerialNumber")">@(string.IsNullOrWhiteSpace(license.Machine?.SerialNumber) ? "—" : license.Machine.SerialNumber)</td>
+                        <td data-label="@UiText.T(HttpContext, "ExpiresAt")">@LicenseLifecycle.ExpiryDate(HttpContext, license.ExpiresAt)</td>
+                        <td data-label="@UiText.T(HttpContext, "Status")"><span class="status-pill license-state" data-license-state="@status">@UiText.T(HttpContext, status)</span></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>

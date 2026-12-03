@@ -263,13 +263,14 @@ public class ClientsModel : PageModel
     private async Task LoadAsync()
     {
         MonthlyPasswordModelIds = await _settings.GetMonthlyPasswordModelIdsAsync(HttpContext.RequestAborted);
-        Clients = await _db.Clients
+        Clients = await _db.Clients.AsNoTracking().AsSplitQuery()
             .Include(x => x.Users)
             .Include(x => x.Licenses).ThenInclude(x => x.Machine)
             .Include(x => x.ClientMachines).ThenInclude(x => x.Machine)
             .Include(x => x.MachineAutomations)
             .OrderBy(x => x.Name)
-            .ToListAsync();
+            .ThenBy(x => x.Id)
+            .ToListAsync(HttpContext.RequestAborted);
     }
 
     private async Task<string> GenerateClientUserNameAsync(string companyName, string fullName)
